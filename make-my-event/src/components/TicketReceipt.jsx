@@ -1,35 +1,46 @@
-import { downloadDocumentAsPdf } from "../utils/notificationService";
+import { downloadReceiptAsPdf } from "../utils/notificationService";
 
 const isFinder = (r, c) => {
-  const inTopLeft = r < 7 && c < 7;
-  const inTopRight = r < 7 && c >= 14;
-  const inBottomLeft = r >= 14 && c < 7;
-  if (!inTopLeft && !inTopRight && !inBottomLeft) return null;
+  const inBox = (r0, c0) => r >= r0 && r < r0 + 7 && c >= c0 && c < c0 + 7;
+  const onBorder = (r0, c0) =>
+    r === r0 || r === r0 + 6 || c === c0 || c === c0 + 6;
+  const inCore = (r0, c0) =>
+    r >= r0 + 2 && r <= r0 + 4 && c >= c0 + 2 && c <= c0 + 4;
 
-  const lr = r >= 14 ? r - 14 : r;
-  const lc = c >= 14 ? c - 14 : c;
-  if (lr === 0 || lr === 6 || lc === 0 || lc === 6) return true;
-  if (lr >= 2 && lr <= 4 && lc >= 2 && lc <= 4) return true;
-  return false;
+  const boxes = [
+    [0, 0],
+    [0, 14],
+    [14, 0]
+  ];
+  for (const [r0, c0] of boxes) {
+    if (inBox(r0, c0)) {
+      return onBorder(r0, c0) || inCore(r0, c0);
+    }
+  }
+  return null;
 };
 
 const buildQrCells = (seedText) => {
   const size = 21;
   let hash = 2166136261;
-  for (let i = 0; i < seedText.length; i += 1) {
+  for (let i = 0; i < seedText.length; i++) {
     hash ^= seedText.charCodeAt(i);
     hash = Math.imul(hash, 16777619);
   }
 
   const cells = [];
-  for (let r = 0; r < size; r += 1) {
-    for (let c = 0; c < size; c += 1) {
+  for (let r = 0; r < size; r++) {
+    for (let c = 0; c < size; c++) {
       const finder = isFinder(r, c);
+      let dark = false;
       if (finder !== null) {
-        if (finder) cells.push({ r, c });
+        dark = finder;
       } else {
         const mix = Math.imul(hash ^ (r * 31 + c * 17), 2654435761) >>> 0;
-        if (mix % 2 === 0) cells.push({ r, c });
+        dark = mix % 2 === 0;
+      }
+      if (dark) {
+        cells.push({ r, c });
       }
     }
   }
@@ -37,49 +48,49 @@ const buildQrCells = (seedText) => {
 };
 
 export default function TicketReceipt({ ticket, showCustomerCare = true }) {
-  const qr = buildQrCells(`${ticket.ticketNumber}-${ticket.bookingId}`);
+  const qr = buildQrCells(
+    `${ticket.ticketNumber}-${ticket.bookingId}-${ticket.seatNumbers.join(",")}`
+  );
 
-  const handleDownloadTicketPdf = () => {
-    downloadDocumentAsPdf(
-      `${ticket.ticketNumber}_Ticket.pdf`,
-      `Event E-Ticket: ${ticket.eventTitle}`,
-      [
+  const handleDownloadPdf = () => {
+    downloadReceiptAsPdf({
+      filename: `${ticket.ticketNumber}_MakeMyEvent_Ticket.pdf`,
+      heading: "MAKE MY EVENT - CONFIRMED E-TICKET",
+      subheading: `${ticket.eventTitle} | ${ticket.venue}, ${ticket.city}`,
+      lines: [
         `Ticket Number: ${ticket.ticketNumber}   |   Booking ID: ${ticket.bookingId}`,
-        `Event: ${ticket.eventTitle} (${ticket.category})`,
-        `Venue: ${ticket.venue}, ${ticket.city}`,
         `Date & Time: ${ticket.date} at ${ticket.time}`,
-        `Seat Numbers: ${ticket.seatNumbers.join(", ")}`,
-        `Payment Mode: ${ticket.paymentMethod}`,
-        `Attendees (${ticket.memberCount}):`,
-        ...ticket.attendees.map(
-          (m, i) => `  ${i + 1}. ${m.name} (Age ${m.age}) - ${m.phone}`
-        ),
-        `Base Fare: Rs. ${ticket.baseFare}`,
-        `Tax (13%): Rs. ${ticket.tax}`,
-        `Processing Charges: Rs. ${ticket.processingCharges}`,
-        `Grand Total Paid: Rs. ${ticket.grandTotal}`
+        `Seat Numbers: ${ticket.seatNumbers.join(", ")} (${ticket.memberCount} Members)`,
+        `Attendees: ${ticket.attendees
+          .map((a) => `${a.name} (Age ${a.age}, ${a.phone})`)
+          .join("; ")}`,
+        `Base Fare: Rs. ${ticket.baseFare}  |  Tax (13%): Rs. ${ticket.tax}  |  Processing: Rs. ${ticket.processingCharges}`,
+        `Grand Total Paid: Rs. ${ticket.grandTotal} via ${ticket.paymentMethod}`,
+        `Sent to Mobile (WhatsApp & SMS): +91-${ticket.sentToMobile}  |  Email: ${ticket.sentToEmail}`
       ]
-    );
+    });
   };
 
   return (
     <div className="receipt-card">
-      <div className="receipt-top">
+      <div className="receipt-top-row">
         <div>
-          <span className="receipt-brand">MAKE MY EVENT — E-TICKET</span>
+          <span className="receipt-brand">Make My Event — E-Ticket</span>
           <h3>{ticket.eventTitle}</h3>
           <p className="receipt-sub">
             {ticket.date} at {ticket.time}
           </p>
-          <p className="receipt-sub">{ticket.venue}</p>
+          <p className="receipt-sub">
+            {ticket.venue}, {ticket.city}
+          </p>
         </div>
 
-        <div className="qr-box">
+        <div className="qr-wrapper" title="Scan QR at Event Entry">
           <svg
             viewBox={`0 0 ${qr.size} ${qr.size}`}
-            className="qr-svg"
-            role="img"
-            aria-label={`QR Code for ${ticket.ticketNumber}`}
+            width="92"
+            height="92"
+            aria-label="Ticket QR Code"
           >
             <rect width={qr.size} height={qr.size} fill="#ffffff" />
             {qr.cells.map((cell) => (
@@ -87,8 +98,8 @@ export default function TicketReceipt({ ticket, showCustomerCare = true }) {
                 key={`${cell.r}-${cell.c}`}
                 x={cell.c}
                 y={cell.r}
-                width={1}
-                height={1}
+                width="1"
+                height="1"
                 fill="#0f172a"
               />
             ))}
@@ -116,15 +127,12 @@ export default function TicketReceipt({ ticket, showCustomerCare = true }) {
         </div>
       </div>
 
-      <div className="receipt-members">
+      <div className="receipt-attendees">
         <h4>Attendees ({ticket.memberCount})</h4>
         <ul>
-          {ticket.attendees.map((member, idx) => (
-            <li key={idx}>
-              <span>
-                {member.name} (Age {member.age}) • {member.phone}
-              </span>
-              <strong>Seat {ticket.seatNumbers[idx]}</strong>
+          {ticket.attendees.map((person, index) => (
+            <li key={index}>
+              {person.name} (Age {person.age}) — {person.phone}
             </li>
           ))}
         </ul>
@@ -133,7 +141,7 @@ export default function TicketReceipt({ ticket, showCustomerCare = true }) {
       <div className="bill-table">
         <div className="bill-row">
           <span>
-            Base Fare ({ticket.memberCount} × ₹{ticket.pricePerPerson})
+            Event Fare ({ticket.memberCount} × ₹{ticket.pricePerPerson})
           </span>
           <span>₹{ticket.baseFare}</span>
         </div>
@@ -146,28 +154,36 @@ export default function TicketReceipt({ ticket, showCustomerCare = true }) {
           <span>₹{ticket.processingCharges}</span>
         </div>
         <div className="bill-row bill-grand-total">
-          <span>Grand Total Paid</span>
+          <span>Total Amount Paid</span>
           <span>₹{ticket.grandTotal}</span>
         </div>
       </div>
 
+      {ticket.cancelled && (
+        <div className="alert error" style={{ marginTop: "10px" }}>
+          Ticket Cancelled — {ticket.refundPercent}% Refund (₹
+          {ticket.refundAmount}) credited to Wallet.
+        </div>
+      )}
+
       <div className="receipt-dispatch">
-        Ticket & PDF dispatched via WhatsApp & SMS to{" "}
-        <strong>{ticket.sentToMobile}</strong> and Email to{" "}
-        <strong>{ticket.sentToEmail}</strong>.
+        Sent to Mobile (WhatsApp &amp; SMS):{" "}
+        <strong>{ticket.sentToMobile}</strong> | Email:{" "}
+        <strong>{ticket.sentToEmail}</strong>
       </div>
 
       <button
         type="button"
         className="btn-secondary"
-        onClick={handleDownloadTicketPdf}
+        style={{ width: "100%", marginTop: "10px" }}
+        onClick={handleDownloadPdf}
       >
         Download Ticket PDF
       </button>
 
       {showCustomerCare && (
-        <div className="receipt-care">
-          Customer Care Helpline: <strong>1800-123-4567</strong> | Email:{" "}
+        <div className="receipt-support">
+          Customer Care: <strong>1800-123-4567</strong> | Email:{" "}
           <strong>support@makemyevent.in</strong>
         </div>
       )}

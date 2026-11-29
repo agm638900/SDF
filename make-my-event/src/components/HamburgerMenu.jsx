@@ -3,8 +3,6 @@ export default function HamburgerMenu({
   onClose,
   currentUser,
   walletBalance,
-  isOwner,
-  totalUsersCount,
   onSelectOption,
   onLogout
 }) {
@@ -47,17 +45,11 @@ export default function HamburgerMenu({
             My Tickets
           </button>
           <button onClick={() => handleClick("records")}>
-            Cab & Food Records
+            Cab &amp; Food Records
           </button>
-          {isOwner && (
-            <button
-              className="drawer-wallet-btn"
-              onClick={() => handleClick("ownerMonitor")}
-            >
-              <span>Users & Activity Log</span>
-              <span className="wallet-pill">{totalUsersCount} Users</span>
-            </button>
-          )}
+          <button onClick={() => handleClick("adminActivity")}>
+            User Count &amp; Activity Log
+          </button>
           <button onClick={() => handleClick("support")}>
             Customer Support
           </button>

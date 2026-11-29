@@ -2,7 +2,11 @@ import { useEffect, useState } from "react";
 import AuthPage from "./components/AuthPage";
 import Dashboard from "./components/Dashboard";
 import { INITIAL_EVENTS } from "./data/mockEvents";
-import { notifyOwnerEvent } from "./utils/notificationService";
+import {
+  dispatchOtpChannels,
+  recordAdminActivity,
+  syncRegisteredUser
+} from "./utils/notificationService";
 import "./App.css";
 
 const formatDateInput = (d) => {
@@ -183,9 +187,6 @@ export default function App() {
   const [users, setUsers] = useState(() =>
     loadStored("mme_users_v2", DEFAULT_USERS)
   );
-  const [ownerAuditLogs, setOwnerAuditLogs] = useState(() =>
-    loadStored("mme_owner_audit_v1", [])
-  );
   const [currentUserId, setCurrentUserId] = useState(null);
   const [isGuest, setIsGuest] = useState(false);
   const [customEvents, setCustomEvents] = useState(() =>
@@ -222,10 +223,6 @@ export default function App() {
   }, [users]);
 
   useEffect(() => {
-    localStorage.setItem("mme_owner_audit_v1", JSON.stringify(ownerAuditLogs));
-  }, [ownerAuditLogs]);
-
-  useEffect(() => {
     localStorage.setItem("mme_custom_events_v1", JSON.stringify(customEvents));
   }, [customEvents]);
 
@@ -245,17 +242,10 @@ export default function App() {
     localStorage.setItem("mme_wallets_v2", JSON.stringify(walletsByUser));
   }, [walletsByUser]);
 
-  const recordAudit = async (eventType, summary, nextUsersCount = users.length) => {
-    const entry = await notifyOwnerEvent(
-      eventType,
-      { summary },
-      nextUsersCount
-    );
-    setOwnerAuditLogs((prev) => [entry, ...prev]);
-  };
-
   const events = [...customEvents, ...INITIAL_EVENTS];
-  const currentUser = users.find((u) => u.userId === currentUserId) || null;
+
+  const currentUser =
+    users.find((u) => u.userId === currentUserId) || null;
 
   const currentWallet = currentUser
     ? walletsByUser[currentUser.userId] || { balance: 0, transactions: [] }
@@ -294,13 +284,18 @@ export default function App() {
   };
 
   const handleRegisterUser = (newUser) => {
-    const nextCount = users.length + 1;
-    setUsers((prev) => [...prev, newUser]);
-    recordAudit(
-      "New User Registered",
-      `${newUser.fullName} (@${newUser.userId}) | Mobile: ${newUser.mobile} | Email: ${newUser.email} | Total Users: ${nextCount}`,
-      nextCount
-    );
+    const updatedUsers = [...users, newUser];
+    setUsers(updatedUsers);
+    syncRegisteredUser(newUser);
+    recordAdminActivity({
+      type: "NEW USER",
+      title: `New User Registered (${updatedUsers.length} Total Users)`,
+      userName: newUser.fullName,
+      userId: newUser.userId,
+      mobile: newUser.mobile,
+      email: newUser.email,
+      details: `DOB: ${newUser.dob} • Verified via Mobile & Email OTP`
+    });
   };
 
   const handleResetPassword = (userId, newPassword) => {
@@ -327,41 +322,44 @@ export default function App() {
         u.userId === currentUser.userId ? { ...u, ...updatedFields } : u
       )
     );
+    syncRegisteredUser({ ...currentUser, ...updatedFields });
   };
 
-  const handleDeleteAccount = (userId) => {
-    const target = users.find((u) => u.userId === userId);
-    const nextCount = Math.max(0, users.length - 1);
+  const handleDeleteAccount = () => {
+    if (!currentUser) return;
+    const uid = currentUser.userId;
 
-    setUsers((prev) => prev.filter((u) => u.userId !== userId));
+    recordAdminActivity({
+      type: "ACCOUNT DELETED",
+      title: "User Account Deleted",
+      userName: currentUser.fullName,
+      userId: uid,
+      mobile: currentUser.mobile,
+      email: currentUser.email,
+      details: "Account and past event, food & cab records permanently erased."
+    });
+
+    setUsers((prev) => prev.filter((u) => u.userId !== uid));
     setTicketsByUser((prev) => {
       const copy = { ...prev };
-      delete copy[userId];
+      delete copy[uid];
       return copy;
     });
     setFoodOrdersByUser((prev) => {
       const copy = { ...prev };
-      delete copy[userId];
+      delete copy[uid];
       return copy;
     });
     setCabBookingsByUser((prev) => {
       const copy = { ...prev };
-      delete copy[userId];
+      delete copy[uid];
       return copy;
     });
     setWalletsByUser((prev) => {
       const copy = { ...prev };
-      delete copy[userId];
+      delete copy[uid];
       return copy;
     });
-
-    if (target) {
-      recordAudit(
-        "User Account Deleted",
-        `${target.fullName} (@${target.userId}) deleted account after OTP verification. Remaining Users: ${nextCount}`,
-        nextCount
-      );
-    }
     setCurrentUserId(null);
     setIsGuest(false);
   };
@@ -376,13 +374,12 @@ export default function App() {
   };
 
   const handleRefundWalletToBank = () => {
-    if (!currentUser) return;
-    const bal = currentWallet.balance;
-    if (bal <= 0) return;
+    if (!currentUser || currentWallet.balance <= 0) return;
+    const amt = currentWallet.balance;
     updateWallet(
       currentUser.userId,
-      -bal,
-      `Bank Refund Initiated (4 Working Days via Original Gateway)`
+      -amt,
+      "Bank Refund Initiated (4 Working Days via Original Payment Gateway)"
     );
   };
 
@@ -399,10 +396,26 @@ export default function App() {
         `Ticket Booking: ${ticket.eventTitle} (${ticket.ticketNumber})`
       );
     }
-    recordAudit(
-      "Event Ticket Booked",
-      `${currentUser.fullName} (${currentUser.mobile}) booked ${ticket.memberCount} ticket(s) for "${ticket.eventTitle}" (${ticket.city}) | Ticket: ${ticket.ticketNumber} | ₹${ticket.grandTotal}`
-    );
+
+    dispatchOtpChannels({
+      purpose: "Event Ticket Confirmation & PDF Details",
+      mobile: currentUser.mobile,
+      email: currentUser.email,
+      otp: "N/A",
+      extraMessage: `Ticket ${ticket.ticketNumber} for ${ticket.eventTitle} (${ticket.date} ${ticket.time})`
+    });
+
+    recordAdminActivity({
+      type: "EVENT BOOKING",
+      title: `${ticket.eventTitle} (${ticket.ticketNumber})`,
+      userName: currentUser.fullName,
+      userId: currentUser.userId,
+      mobile: currentUser.mobile,
+      email: currentUser.email,
+      details: `${ticket.memberCount} Member(s): ${ticket.attendees
+        .map((a) => `${a.name} (${a.phone})`)
+        .join(", ")} • Paid ₹${ticket.grandTotal}`
+    });
   };
 
   const handleCancelTicket = (ticketNumber, refundPercent, refundAmount) => {
@@ -437,10 +450,24 @@ export default function App() {
         `Cab Booking: ${tripRecord.vehicleType} (${tripRecord.tripId})`
       );
     }
-    recordAudit(
-      "Cab Service Booked",
-      `${currentUser.fullName} (${currentUser.mobile}) booked ${tripRecord.vehicleType} (${tripRecord.vehicleClass}) for "${tripRecord.eventTitle}" | Pickup: ${tripRecord.pickupLocation} | ₹${tripRecord.totalFare}`
-    );
+
+    dispatchOtpChannels({
+      purpose: "Cab Booking Confirmation",
+      mobile: currentUser.mobile,
+      email: currentUser.email,
+      otp: "N/A",
+      extraMessage: `Cab ${tripRecord.tripId} (${tripRecord.vehicleType}) on ${tripRecord.tripDate} at ${tripRecord.tripTime}`
+    });
+
+    recordAdminActivity({
+      type: "CAB BOOKING",
+      title: `Cab ${tripRecord.tripId} — ${tripRecord.vehicleType}`,
+      userName: currentUser.fullName,
+      userId: currentUser.userId,
+      mobile: currentUser.mobile,
+      email: currentUser.email,
+      details: `${tripRecord.pickupLocation} → ${tripRecord.dropLocation} • ${tripRecord.tripDate} ${tripRecord.tripTime} • ₹${tripRecord.totalFare}`
+    });
   };
 
   const handleCancelCab = (tripId) => {
@@ -478,10 +505,24 @@ export default function App() {
         `Venue Food Order (${order.billId})`
       );
     }
-    recordAudit(
-      "Venue Food Ordered",
-      `${currentUser.fullName} (${currentUser.mobile}) ordered ${order.totalQuantity} item(s) for "${order.eventTitle}" | Bill: ${order.billId} | ₹${order.grandTotal}`
-    );
+
+    dispatchOtpChannels({
+      purpose: "Venue Food Bill Confirmation",
+      mobile: currentUser.mobile,
+      email: currentUser.email,
+      otp: "N/A",
+      extraMessage: `Food Bill ${order.billId} for ${order.eventTitle} — Total ₹${order.grandTotal}`
+    });
+
+    recordAdminActivity({
+      type: "FOOD ORDER",
+      title: `Food Order ${order.billId} (${order.ticketNumber})`,
+      userName: currentUser.fullName,
+      userId: currentUser.userId,
+      mobile: currentUser.mobile,
+      email: currentUser.email,
+      details: `${order.totalQuantity} item(s) for ${order.eventTitle} • Paid ₹${order.grandTotal}`
+    });
   };
 
   const handleCreateEvent = (event) => {
@@ -504,7 +545,6 @@ export default function App() {
     <Dashboard
       currentUser={currentUser}
       allUsers={users}
-      ownerAuditLogs={ownerAuditLogs}
       events={events}
       tickets={currentTickets}
       foodOrders={currentFoodOrders}
