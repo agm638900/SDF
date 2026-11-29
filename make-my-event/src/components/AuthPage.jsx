@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { LOGIN_BG_IMAGE } from "../data/mockEvents";
+import { sendMultiChannelDispatch } from "../utils/cloudAndComms";
 
 const validatePassword = (password) => ({
   length: password.length >= 8,
@@ -17,11 +18,16 @@ export default function AuthPage({
   onViewEventsAsGuest
 }) {
   const [view, setView] = useState("login");
-  const [showIntroDetails, setShowIntroDetails] = useState(true);
-  const [message, setMessage] = useState({ type: "", text: "" });
+  const [showIntro, setShowIntro] = useState(true);
+  const [error, setError] = useState("");
+  const [info, setInfo] = useState("");
+  const [waLink, setWaLink] = useState("");
 
-  const [loginData, setLoginData] = useState({ userId: "", password: "" });
+  // Login states
+  const [loginUserId, setLoginUserId] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
 
+  // Registration states + Dual OTP (Mobile & Email)
   const [regData, setRegData] = useState({
     fullName: "",
     mobile: "",
@@ -31,519 +37,714 @@ export default function AuthPage({
     password: "",
     confirmPassword: ""
   });
+  const [mobileOtpSent, setMobileOtpSent] = useState("");
+  const [mobileOtpInput, setMobileOtpInput] = useState("");
+  const [mobileVerified, setMobileVerified] = useState(false);
 
+  const [emailOtpSent, setEmailOtpSent] = useState("");
+  const [emailOtpInput, setEmailOtpInput] = useState("");
+  const [emailVerified, setEmailVerified] = useState(false);
+
+  // Forgot Password states
   const [fpUserId, setFpUserId] = useState("");
-  const [fpOtpSent, setFpOtpSent] = useState("");
-  const [fpOtpInput, setFpOtpInput] = useState("");
+  const [fpGeneratedOtp, setFpGeneratedOtp] = useState("");
+  const [fpEnteredOtp, setFpEnteredOtp] = useState("");
+  const [fpVerified, setFpVerified] = useState(false);
   const [fpNewPassword, setFpNewPassword] = useState("");
+  const [fpConfirmPassword, setFpConfirmPassword] = useState("");
 
+  // Forgot Username states
   const [fuContact, setFuContact] = useState("");
-  const [fuOtpSent, setFuOtpSent] = useState("");
-  const [fuOtpInput, setFuOtpInput] = useState("");
-  const [recoveredUserId, setRecoveredUserId] = useState("");
-
-  const passwordChecks = validatePassword(regData.password);
-  const isPasswordValid = Object.values(passwordChecks).every(Boolean);
+  const [fuGeneratedOtp, setFuGeneratedOtp] = useState("");
+  const [fuEnteredOtp, setFuEnteredOtp] = useState("");
+  const [recoveredUsername, setRecoveredUsername] = useState("");
 
   const switchView = (nextView) => {
     setView(nextView);
-    setMessage({ type: "", text: "" });
-    setFpOtpSent("");
-    setFpOtpInput("");
-    setFpNewPassword("");
-    setFuOtpSent("");
-    setFuOtpInput("");
-    setRecoveredUserId("");
+    setError("");
+    setInfo("");
+    setWaLink("");
+    setMobileOtpSent("");
+    setMobileOtpInput("");
+    setMobileVerified(false);
+    setEmailOtpSent("");
+    setEmailOtpInput("");
+    setEmailVerified(false);
+    setFpGeneratedOtp("");
+    setFpEnteredOtp("");
+    setFpVerified(false);
+    setFuGeneratedOtp("");
+    setFuEnteredOtp("");
+    setRecoveredUsername("");
   };
 
   const handleLoginSubmit = (e) => {
     e.preventDefault();
-    const matchedUser = users.find(
-      (u) => u.userId === loginData.userId.trim() && u.password === loginData.password
+    setError("");
+    const matched = users.find(
+      (u) =>
+        u.userId.toLowerCase() === loginUserId.trim().toLowerCase() &&
+        u.password === loginPassword
     );
-    if (!matchedUser) {
-      setMessage({ type: "error", text: "Invalid User ID or Password." });
+    if (!matched) {
+      setError("Invalid User ID or Password. Please try again.");
       return;
     }
-    onLoginSuccess(matchedUser);
+    onLoginSuccess(matched);
   };
+
+  const handleSendMobileOtp = async () => {
+    setError("");
+    if (!/^\d{10}$/.test(regData.mobile.trim())) {
+      setError("Enter a valid 10-digit mobile number first.");
+      return;
+    }
+    const otp = String(Math.floor(100000 + Math.random() * 900000));
+    setMobileOtpSent(otp);
+    setMobileVerified(false);
+    const dispatch = await sendMultiChannelDispatch({
+      mobile: regData.mobile.trim(),
+      email: "",
+      subject: "Make My Event Mobile Verification OTP",
+      message: `Your Make My Event Mobile Verification OTP is ${otp}.`
+    });
+    setWaLink(dispatch.whatsappUrl);
+    setInfo(
+      `Mobile OTP sent via WhatsApp & SMS to +91-${regData.mobile.trim()} (Demo OTP: ${otp}).`
+    );
+  };
+
+  const handleVerifyMobileOtp = () => {
+    if (mobileOtpInput.trim() === mobileOtpSent && mobileOtpSent) {
+      setMobileVerified(true);
+      setError("");
+      setInfo("Mobile number verified successfully.");
+    } else {
+      setError("Incorrect Mobile OTP. Please check and retry.");
+    }
+  };
+
+  const handleSendEmailOtp = async () => {
+    setError("");
+    if (!regData.email.trim() || !regData.email.includes("@")) {
+      setError("Enter a valid email address first.");
+      return;
+    }
+    const otp = String(Math.floor(100000 + Math.random() * 900000));
+    setEmailOtpSent(otp);
+    setEmailVerified(false);
+    await sendMultiChannelDispatch({
+      mobile: "",
+      email: regData.email.trim(),
+      subject: "Make My Event Email Verification OTP",
+      message: `Your Make My Event Email Verification OTP is ${otp}.`
+    });
+    setInfo(
+      `Email OTP sent to ${regData.email.trim()} (Demo OTP: ${otp}).`
+    );
+  };
+
+  const handleVerifyEmailOtp = () => {
+    if (emailOtpInput.trim() === emailOtpSent && emailOtpSent) {
+      setEmailVerified(true);
+      setError("");
+      setInfo("Email address verified successfully.");
+    } else {
+      setError("Incorrect Email OTP. Please check and retry.");
+    }
+  };
+
+  const pwdChecks = validatePassword(regData.password);
+  const isPasswordValid = Object.values(pwdChecks).every(Boolean);
 
   const handleRegisterSubmit = (e) => {
     e.preventDefault();
+    setError("");
 
-    if (!/^\d{10}$/.test(regData.mobile.trim())) {
-      setMessage({ type: "error", text: "Enter a valid 10-digit mobile number." });
+    if (!mobileVerified) {
+      setError("You must verify your Mobile Number via OTP before registering.");
       return;
     }
-
-    if (users.some((u) => u.userId.toLowerCase() === regData.userId.trim().toLowerCase())) {
-      setMessage({ type: "error", text: "This User ID is already taken." });
+    if (!emailVerified) {
+      setError("You must verify your Email Address via OTP before registering.");
       return;
     }
-
     if (!isPasswordValid) {
-      setMessage({
-        type: "error",
-        text: "Password does not meet all security requirements."
-      });
+      setError("Password does not meet all strength requirements.");
       return;
     }
-
     if (regData.password !== regData.confirmPassword) {
-      setMessage({ type: "error", text: "Password and Confirm Password must match." });
+      setError("Password and Confirm Password do not match.");
+      return;
+    }
+    if (
+      users.some(
+        (u) => u.userId.toLowerCase() === regData.userId.trim().toLowerCase()
+      )
+    ) {
+      setError("This User ID is already taken. Choose another one.");
       return;
     }
 
-    onRegisterUser({
+    const newUser = {
       fullName: regData.fullName.trim(),
       mobile: regData.mobile.trim(),
       email: regData.email.trim(),
       dob: regData.dob,
       userId: regData.userId.trim(),
-      password: regData.password
-    });
+      password: regData.password,
+      registeredAt: new Date().toLocaleString("en-IN")
+    };
 
-    setRegData({
-      fullName: "",
-      mobile: "",
-      email: "",
-      dob: "",
-      userId: "",
-      password: "",
-      confirmPassword: ""
-    });
-    setView("login");
-    setMessage({
-      type: "success",
-      text: "Account created successfully. Please log in with your User ID and Password."
-    });
+    onRegisterUser(newUser);
+    switchView("login");
+    setInfo("Registration successful! Both Mobile & Email verified. Please log in.");
   };
 
-  const handleGenerateFpOtp = (e) => {
-    e.preventDefault();
-    const user = users.find((u) => u.userId === fpUserId.trim());
+  const handleGenerateFpOtp = async () => {
+    setError("");
+    const user = users.find(
+      (u) => u.userId.toLowerCase() === fpUserId.trim().toLowerCase()
+    );
     if (!user) {
-      setMessage({ type: "error", text: "No account found with this User ID." });
+      setError("No account found with that User ID.");
       return;
     }
     const otp = String(Math.floor(100000 + Math.random() * 900000));
-    setFpOtpSent(otp);
-    setMessage({
-      type: "success",
-      text: `OTP generated for ${user.userId}: ${otp} (Demo Mode)`
+    setFpGeneratedOtp(otp);
+    const dispatch = await sendMultiChannelDispatch({
+      mobile: user.mobile,
+      email: user.email,
+      subject: "Make My Event Password Reset OTP",
+      message: `Hello ${user.fullName}, your Make My Event password reset OTP is ${otp}.`
     });
+    setWaLink(dispatch.whatsappUrl);
+    setInfo(
+      `OTP sent to registered mobile (+91-${user.mobile}) via WhatsApp & SMS and Email (${user.email}). Demo OTP: ${otp}`
+    );
   };
 
-  const handleVerifyFpOtp = (e) => {
+  const handleVerifyFpOtp = () => {
+    if (fpEnteredOtp.trim() === fpGeneratedOtp && fpGeneratedOtp !== "") {
+      setFpVerified(true);
+      setError("");
+      setInfo("OTP verified. Set your new password below.");
+    } else {
+      setError("Invalid OTP. Please enter the 6-digit OTP sent to you.");
+    }
+  };
+
+  const fpChecks = validatePassword(fpNewPassword);
+  const isFpPasswordValid = Object.values(fpChecks).every(Boolean);
+
+  const handleResetPasswordSubmit = (e) => {
     e.preventDefault();
-    if (fpOtpInput.trim() !== fpOtpSent) {
-      setMessage({ type: "error", text: "Incorrect OTP. Please try again." });
+    if (!isFpPasswordValid) {
+      setError("New password must satisfy all password rules.");
       return;
     }
-    const checks = validatePassword(fpNewPassword);
-    if (!Object.values(checks).every(Boolean)) {
-      setMessage({
-        type: "error",
-        text: "New password must be 8+ chars with uppercase, lowercase, number, and special character."
-      });
+    if (fpNewPassword !== fpConfirmPassword) {
+      setError("New password and confirmation do not match.");
       return;
     }
     onResetPassword(fpUserId.trim(), fpNewPassword);
-    setView("login");
-    setFpOtpSent("");
-    setMessage({
-      type: "success",
-      text: "Password updated successfully. You can now log in."
-    });
+    switchView("login");
+    setInfo("Password reset successfully! Please log in with your new password.");
   };
 
-  const handleGenerateFuOtp = (e) => {
-    e.preventDefault();
+  const handleGenerateFuOtp = async () => {
+    setError("");
     const contact = fuContact.trim().toLowerCase();
     const user = users.find(
       (u) => u.mobile === contact || u.email.toLowerCase() === contact
     );
     if (!user) {
-      setMessage({
-        type: "error",
-        text: "No account matches this phone number or email address."
-      });
+      setError("No account registered with that mobile number or email.");
       return;
     }
     const otp = String(Math.floor(100000 + Math.random() * 900000));
-    setFuOtpSent(otp);
-    setRecoveredUserId(user.userId);
-    setMessage({
-      type: "success",
-      text: `OTP sent to ${fuContact.trim()}: ${otp} (Demo Mode)`
+    setFuGeneratedOtp(otp);
+    const dispatch = await sendMultiChannelDispatch({
+      mobile: user.mobile,
+      email: user.email,
+      subject: "Make My Event Username Recovery OTP",
+      message: `Your Make My Event username recovery OTP is ${otp}.`
     });
+    setWaLink(dispatch.whatsappUrl);
+    setInfo(
+      `OTP sent via WhatsApp & SMS to +91-${user.mobile} and Email (${user.email}). Demo OTP: ${otp}`
+    );
   };
 
-  const handleVerifyFuOtp = (e) => {
-    e.preventDefault();
-    if (fuOtpInput.trim() !== fuOtpSent) {
-      setMessage({ type: "error", text: "Incorrect OTP. Please try again." });
+  const handleVerifyFuOtp = async () => {
+    if (fuEnteredOtp.trim() !== fuGeneratedOtp || !fuGeneratedOtp) {
+      setError("Incorrect OTP.");
       return;
     }
-    setMessage({
-      type: "success",
-      text: `Verified! Your User ID is: ${recoveredUserId}`
+    const contact = fuContact.trim().toLowerCase();
+    const user = users.find(
+      (u) => u.mobile === contact || u.email.toLowerCase() === contact
+    );
+    setRecoveredUsername(user.userId);
+    setError("");
+    const dispatch = await sendMultiChannelDispatch({
+      mobile: user.mobile,
+      email: user.email,
+      subject: "Your Make My Event Username",
+      message: `Hello ${user.fullName}, your Make My Event Username (User ID) is: ${user.userId}`
     });
+    setWaLink(dispatch.whatsappUrl);
+    setInfo(
+      `Username (${user.userId}) sent via WhatsApp, SMS (+91-${user.mobile}) & Email (${user.email}).`
+    );
   };
 
   return (
     <div
       className="auth-hero-page"
       style={{
-        backgroundImage: `linear-gradient(110deg, rgba(9, 13, 28, 0.88) 0%, rgba(15, 23, 42, 0.72) 55%, rgba(9, 13, 28, 0.85) 100%), url(${LOGIN_BG_IMAGE})`
+        backgroundImage: `linear-gradient(115deg, rgba(10, 15, 30, 0.90) 0%, rgba(15, 23, 42, 0.78) 55%, rgba(15, 23, 42, 0.92) 100%), url(${LOGIN_BG_IMAGE})`
       }}
     >
-      <div className="auth-split-layout">
-        <section className="auth-intro-panel">
-          <span className="hero-pill">India&apos;s Event Booking Platform</span>
-          <h1
-            className="hero-title"
-            onClick={() => setShowIntroDetails((prev) => !prev)}
-            title="Click to toggle introduction"
-          >
-            Make My Event
-          </h1>
-          <p className="hero-subtitle">
-            Discover unforgettable live experiences across India — from packed
-            stadium concerts and stand-up comedy to college fests, tech summits,
-            theatre, and weekend travel meetups.
-          </p>
-
-          {showIntroDetails && (
-            <div className="hero-intro-details">
-              <p>
-                Whether you want to book front-row tickets in your city, pre-order
-                snacks at the venue, grab exclusive early-bird offers, or host your
-                own event for thousands of attendees, <strong>Make My Event</strong>{" "}
-                brings everything together in one fast, seamless dashboard.
-              </p>
-              <div className="hero-features-grid">
-                <div className="hero-feature-item">
-                  <strong>135+ Indian Cities</strong>
-                  <span>Browse categories tailored to your city</span>
-                </div>
-                <div className="hero-feature-item">
-                  <strong>6 Curated Categories</strong>
-                  <span>Music, Comedy, Theatre, Tech, Fests & Outdoors</span>
-                </div>
-                <div className="hero-feature-item">
-                  <strong>Instant Tickets & Food</strong>
-                  <span>Book passes and pre-order venue combos</span>
-                </div>
-                <div className="hero-feature-item">
-                  <strong>Create Your Own Event</strong>
-                  <span>Publish events directly from your account</span>
-                </div>
+      <div className="auth-hero-container">
+        {showIntro && (
+          <section className="auth-intro-panel">
+            <div className="intro-top-row">
+              <span className="intro-pill">INDIA'S LIVE EVENT PORTAL</span>
+              <button
+                type="button"
+                className="intro-toggle-btn"
+                onClick={() => setShowIntro(false)}
+              >
+                Hide Intro ✕
+              </button>
+            </div>
+            <h1>Make My Event</h1>
+            <p className="intro-lead">
+              Your one-stop platform to discover and book concerts, stand-up
+              comedy, theatre, tech summits, college fests, and weekend
+              meetups across India.
+            </p>
+            <div className="intro-highlights">
+              <div className="intro-highlight-card">
+                <strong>Pan-India Cities</strong>
+                <span>Filter live events across major & regional cities</span>
+              </div>
+              <div className="intro-highlight-card">
+                <strong>Instant E-Tickets</strong>
+                <span>Book up to 6 members with QR code entry passes</span>
+              </div>
+              <div className="intro-highlight-card">
+                <strong>Wallet, Cabs & Food</strong>
+                <span>Integrated wallet refunds, venue cabs & pre-ordered snacks</span>
               </div>
             </div>
+          </section>
+        )}
+
+        <div className={`auth-card ${!showIntro ? "auth-card-centered" : ""}`}>
+          <div className="auth-brand">
+            {!showIntro && (
+              <button
+                type="button"
+                className="intro-show-btn"
+                onClick={() => setShowIntro(true)}
+              >
+                Show Platform Intro
+              </button>
+            )}
+            <h2>Make My Event</h2>
+            <p>Book Concerts, Comedy, Sports, Workshops & Festivals</p>
+          </div>
+
+          {error && <div className="alert error">{error}</div>}
+          {info && (
+            <div className="alert info">
+              <div>{info}</div>
+              {waLink && (
+                <a
+                  href={waLink}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="wa-dispatch-link"
+                >
+                  Open WhatsApp Message ↗
+                </a>
+              )}
+            </div>
           )}
-        </section>
 
-        <section className="auth-card-panel">
-          <div className="auth-container">
-            {message.text && (
-              <div className={`alert ${message.type}`}>{message.text}</div>
-            )}
+          {view === "login" && (
+            <form onSubmit={handleLoginSubmit} className="auth-form">
+              <h3>Login to Your Account</h3>
+              <input
+                type="text"
+                placeholder="User ID"
+                value={loginUserId}
+                onChange={(e) => setLoginUserId(e.target.value)}
+                required
+              />
+              <input
+                type="password"
+                placeholder="Password"
+                value={loginPassword}
+                onChange={(e) => setLoginPassword(e.target.value)}
+                required
+              />
+              <button type="submit" className="btn-primary">
+                Login
+              </button>
 
-            {view === "login" && (
-              <form className="auth-form" onSubmit={handleLoginSubmit}>
-                <h2>Login to Continue</h2>
-                <label>
-                  User ID
-                  <input
-                    type="text"
-                    placeholder="Enter User ID"
-                    value={loginData.userId}
-                    onChange={(e) =>
-                      setLoginData({ ...loginData, userId: e.target.value })
-                    }
-                    required
-                  />
-                </label>
-                <label>
-                  Password
-                  <input
-                    type="password"
-                    placeholder="Enter Password"
-                    value={loginData.password}
-                    onChange={(e) =>
-                      setLoginData({ ...loginData, password: e.target.value })
-                    }
-                    required
-                  />
-                </label>
-
-                <button type="submit" className="btn-primary">
-                  Login
+              <div className="auth-links">
+                <button
+                  type="button"
+                  className="link-btn"
+                  onClick={() => switchView("register")}
+                >
+                  New User
                 </button>
+                <button
+                  type="button"
+                  className="link-btn"
+                  onClick={() => switchView("forgotPassword")}
+                >
+                  Forgot Password
+                </button>
+                <button
+                  type="button"
+                  className="link-btn"
+                  onClick={() => switchView("forgotUsername")}
+                >
+                  Forgot Username
+                </button>
+              </div>
 
-                <div className="auth-links-grid">
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    onClick={() => switchView("register")}
-                  >
-                    New User
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    onClick={() => switchView("forgotPassword")}
-                  >
-                    Forgot Password
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    onClick={() => switchView("forgotUsername")}
-                  >
-                    Forgot Username
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-outline"
-                    onClick={onViewEventsAsGuest}
-                  >
-                    View Events
-                  </button>
-                </div>
-                <p className="demo-hint">
-                  Demo Login — User ID: <strong>demo</strong> | Password:{" "}
-                  <strong>Demo@123</strong>
-                </p>
-              </form>
-            )}
+              <div className="divider">
+                <span>OR</span>
+              </div>
 
-            {view === "register" && (
-              <form className="auth-form" onSubmit={handleRegisterSubmit}>
-                <h2>New User Registration</h2>
-                <label>
-                  Full Name
+              <button
+                type="button"
+                className="btn-outline"
+                onClick={onViewEventsAsGuest}
+              >
+                View Events
+              </button>
+              <p className="demo-hint">
+                Demo Account: <strong>demo</strong> / <strong>Demo@123</strong>
+              </p>
+            </form>
+          )}
+
+          {view === "register" && (
+            <form onSubmit={handleRegisterSubmit} className="auth-form">
+              <h3>New User Registration</h3>
+              <input
+                type="text"
+                placeholder="Full Name"
+                value={regData.fullName}
+                onChange={(e) =>
+                  setRegData({ ...regData, fullName: e.target.value })
+                }
+                required
+              />
+
+              {/* Mobile Number + Mandatory OTP Verification */}
+              <div className="otp-verify-group">
+                <div className="otp-row">
                   <input
-                    type="text"
-                    placeholder="Enter Full Name"
-                    value={regData.fullName}
+                    type="tel"
+                    placeholder="Mobile Number (10 digits)"
+                    maxLength={10}
+                    value={regData.mobile}
+                    disabled={mobileVerified}
                     onChange={(e) =>
-                      setRegData({ ...regData, fullName: e.target.value })
+                      setRegData({ ...regData, mobile: e.target.value })
                     }
                     required
                   />
-                </label>
-                <div className="form-row-2">
-                  <label>
-                    Mobile Number
-                    <input
-                      type="tel"
-                      placeholder="10-digit Mobile"
-                      maxLength={10}
-                      value={regData.mobile}
-                      onChange={(e) =>
-                        setRegData({ ...regData, mobile: e.target.value })
-                      }
-                      required
-                    />
-                  </label>
-                  <label>
-                    Date of Birth
-                    <input
-                      type="date"
-                      value={regData.dob}
-                      onChange={(e) =>
-                        setRegData({ ...regData, dob: e.target.value })
-                      }
-                      required
-                    />
-                  </label>
+                  {!mobileVerified ? (
+                    <button
+                      type="button"
+                      className="btn-secondary btn-sm"
+                      onClick={handleSendMobileOtp}
+                    >
+                      Send OTP
+                    </button>
+                  ) : (
+                    <span className="verified-badge">✓ Verified</span>
+                  )}
                 </div>
-                <label>
-                  Email Address
+                {mobileOtpSent && !mobileVerified && (
+                  <div className="otp-row">
+                    <input
+                      type="text"
+                      placeholder="Enter 6-digit Mobile OTP"
+                      maxLength={6}
+                      value={mobileOtpInput}
+                      onChange={(e) => setMobileOtpInput(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="btn-primary btn-sm"
+                      onClick={handleVerifyMobileOtp}
+                    >
+                      Verify
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Email Address + Mandatory OTP Verification */}
+              <div className="otp-verify-group">
+                <div className="otp-row">
                   <input
                     type="email"
-                    placeholder="Enter Email Address"
+                    placeholder="Email Address"
                     value={regData.email}
+                    disabled={emailVerified}
                     onChange={(e) =>
                       setRegData({ ...regData, email: e.target.value })
                     }
                     required
                   />
-                </label>
-                <label>
-                  Create User ID
+                  {!emailVerified ? (
+                    <button
+                      type="button"
+                      className="btn-secondary btn-sm"
+                      onClick={handleSendEmailOtp}
+                    >
+                      Send OTP
+                    </button>
+                  ) : (
+                    <span className="verified-badge">✓ Verified</span>
+                  )}
+                </div>
+                {emailOtpSent && !emailVerified && (
+                  <div className="otp-row">
+                    <input
+                      type="text"
+                      placeholder="Enter 6-digit Email OTP"
+                      maxLength={6}
+                      value={emailOtpInput}
+                      onChange={(e) => setEmailOtpInput(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="btn-primary btn-sm"
+                      onClick={handleVerifyEmailOtp}
+                    >
+                      Verify
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <label className="field-label">
+                Date of Birth
+                <input
+                  type="date"
+                  value={regData.dob}
+                  onChange={(e) =>
+                    setRegData({ ...regData, dob: e.target.value })
+                  }
+                  required
+                />
+              </label>
+              <input
+                type="text"
+                placeholder="Choose User ID"
+                value={regData.userId}
+                onChange={(e) =>
+                  setRegData({ ...regData, userId: e.target.value })
+                }
+                required
+              />
+              <input
+                type="password"
+                placeholder="Create Password"
+                value={regData.password}
+                onChange={(e) =>
+                  setRegData({ ...regData, password: e.target.value })
+                }
+                required
+              />
+
+              <ul className="pwd-rules">
+                <li className={pwdChecks.length ? "valid" : ""}>
+                  At least 8 characters
+                </li>
+                <li className={pwdChecks.upper ? "valid" : ""}>
+                  At least 1 uppercase letter
+                </li>
+                <li className={pwdChecks.lower ? "valid" : ""}>
+                  At least 1 lowercase letter
+                </li>
+                <li className={pwdChecks.number ? "valid" : ""}>
+                  At least 1 number
+                </li>
+                <li className={pwdChecks.special ? "valid" : ""}>
+                  At least 1 special character (!@#$...)
+                </li>
+              </ul>
+
+              <input
+                type="password"
+                placeholder="Confirm Password"
+                value={regData.confirmPassword}
+                onChange={(e) =>
+                  setRegData({ ...regData, confirmPassword: e.target.value })
+                }
+                required
+              />
+              <button
+                type="submit"
+                className="btn-primary"
+                disabled={!mobileVerified || !emailVerified}
+              >
+                {mobileVerified && emailVerified
+                  ? "Create Account"
+                  : "Verify Mobile & Email OTPs to Register"}
+              </button>
+              <button
+                type="button"
+                className="link-btn center"
+                onClick={() => switchView("login")}
+              >
+                Back to Login
+              </button>
+            </form>
+          )}
+
+          {view === "forgotPassword" && (
+            <div className="auth-form">
+              <h3>Reset Password</h3>
+              <div className="otp-row">
+                <input
+                  type="text"
+                  placeholder="Enter your Username (User ID)"
+                  value={fpUserId}
+                  onChange={(e) => setFpUserId(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={handleGenerateFpOtp}
+                >
+                  Generate OTP
+                </button>
+              </div>
+
+              {fpGeneratedOtp && !fpVerified && (
+                <div className="otp-row">
                   <input
                     type="text"
-                    placeholder="Choose a unique User ID"
-                    value={regData.userId}
-                    onChange={(e) =>
-                      setRegData({ ...regData, userId: e.target.value })
-                    }
-                    required
+                    placeholder="Enter 6-digit OTP"
+                    maxLength={6}
+                    value={fpEnteredOtp}
+                    onChange={(e) => setFpEnteredOtp(e.target.value)}
                   />
-                </label>
-                <label>
-                  Password
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    onClick={handleVerifyFpOtp}
+                  >
+                    Verify OTP
+                  </button>
+                </div>
+              )}
+
+              {fpVerified && (
+                <form
+                  onSubmit={handleResetPasswordSubmit}
+                  className="auth-subform"
+                >
                   <input
                     type="password"
-                    placeholder="Create Password"
-                    value={regData.password}
-                    onChange={(e) =>
-                      setRegData({ ...regData, password: e.target.value })
-                    }
+                    placeholder="New Password"
+                    value={fpNewPassword}
+                    onChange={(e) => setFpNewPassword(e.target.value)}
                     required
                   />
-                </label>
-
-                <ul className="password-rules">
-                  <li className={passwordChecks.length ? "valid" : ""}>
-                    At least 8 characters
-                  </li>
-                  <li className={passwordChecks.upper ? "valid" : ""}>
-                    At least 1 uppercase letter (A-Z)
-                  </li>
-                  <li className={passwordChecks.lower ? "valid" : ""}>
-                    At least 1 lowercase letter (a-z)
-                  </li>
-                  <li className={passwordChecks.number ? "valid" : ""}>
-                    At least 1 number (0-9)
-                  </li>
-                  <li className={passwordChecks.special ? "valid" : ""}>
-                    At least 1 special character (!@#$%^&*)
-                  </li>
-                </ul>
-
-                <label>
-                  Confirm Password
                   <input
                     type="password"
-                    placeholder="Re-enter Password"
-                    value={regData.confirmPassword}
-                    onChange={(e) =>
-                      setRegData({ ...regData, confirmPassword: e.target.value })
-                    }
+                    placeholder="Confirm New Password"
+                    value={fpConfirmPassword}
+                    onChange={(e) => setFpConfirmPassword(e.target.value)}
                     required
                   />
-                </label>
+                  <button type="submit" className="btn-primary">
+                    Reset Password
+                  </button>
+                </form>
+              )}
 
-                <button type="submit" className="btn-primary">
-                  Create Account
-                </button>
+              <button
+                type="button"
+                className="link-btn center"
+                onClick={() => switchView("login")}
+              >
+                Back to Login
+              </button>
+            </div>
+          )}
+
+          {view === "forgotUsername" && (
+            <div className="auth-form">
+              <h3>Recover Username</h3>
+              <div className="otp-row">
+                <input
+                  type="text"
+                  placeholder="Registered Mobile or Email"
+                  value={fuContact}
+                  onChange={(e) => setFuContact(e.target.value)}
+                />
                 <button
                   type="button"
-                  className="btn-link"
-                  onClick={() => switchView("login")}
+                  className="btn-secondary"
+                  onClick={handleGenerateFuOtp}
                 >
-                  Back to Login
-                </button>
-              </form>
-            )}
-
-            {view === "forgotPassword" && (
-              <div className="auth-form">
-                <h2>Forgot Password</h2>
-                {!fpOtpSent ? (
-                  <form onSubmit={handleGenerateFpOtp} className="auth-subform">
-                    <label>
-                      User ID
-                      <input
-                        type="text"
-                        placeholder="Enter your User ID"
-                        value={fpUserId}
-                        onChange={(e) => setFpUserId(e.target.value)}
-                        required
-                      />
-                    </label>
-                    <button type="submit" className="btn-primary">
-                      Generate OTP
-                    </button>
-                  </form>
-                ) : (
-                  <form onSubmit={handleVerifyFpOtp} className="auth-subform">
-                    <label>
-                      Enter OTP
-                      <input
-                        type="text"
-                        placeholder="6-digit OTP"
-                        value={fpOtpInput}
-                        onChange={(e) => setFpOtpInput(e.target.value)}
-                        required
-                      />
-                    </label>
-                    <label>
-                      New Password
-                      <input
-                        type="password"
-                        placeholder="Enter new strong password"
-                        value={fpNewPassword}
-                        onChange={(e) => setFpNewPassword(e.target.value)}
-                        required
-                      />
-                    </label>
-                    <button type="submit" className="btn-primary">
-                      Verify OTP & Reset Password
-                    </button>
-                  </form>
-                )}
-                <button
-                  type="button"
-                  className="btn-link"
-                  onClick={() => switchView("login")}
-                >
-                  Back to Login
+                  Generate OTP
                 </button>
               </div>
-            )}
 
-            {view === "forgotUsername" && (
-              <div className="auth-form">
-                <h2>Forgot Username</h2>
-                {!fuOtpSent ? (
-                  <form onSubmit={handleGenerateFuOtp} className="auth-subform">
-                    <label>
-                      Phone Number or Email Address
-                      <input
-                        type="text"
-                        placeholder="Enter registered phone or email"
-                        value={fuContact}
-                        onChange={(e) => setFuContact(e.target.value)}
-                        required
-                      />
-                    </label>
-                    <button type="submit" className="btn-primary">
-                      Generate OTP
-                    </button>
-                  </form>
-                ) : (
-                  <form onSubmit={handleVerifyFuOtp} className="auth-subform">
-                    <label>
-                      Enter OTP
-                      <input
-                        type="text"
-                        placeholder="6-digit OTP"
-                        value={fuOtpInput}
-                        onChange={(e) => setFuOtpInput(e.target.value)}
-                        required
-                      />
-                    </label>
-                    <button type="submit" className="btn-primary">
-                      Verify OTP & Retrieve User ID
-                    </button>
-                  </form>
-                )}
-                <button
-                  type="button"
-                  className="btn-link"
-                  onClick={() => switchView("login")}
-                >
-                  Back to Login
-                </button>
-              </div>
-            )}
-          </div>
-        </section>
+              {fuGeneratedOtp && !recoveredUsername && (
+                <div className="otp-row">
+                  <input
+                    type="text"
+                    placeholder="Enter 6-digit OTP"
+                    maxLength={6}
+                    value={fuEnteredOtp}
+                    onChange={(e) => setFuEnteredOtp(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    onClick={handleVerifyFuOtp}
+                  >
+                    Verify OTP
+                  </button>
+                </div>
+              )}
+
+              {recoveredUsername && (
+                <div className="alert success">
+                  Your Username (User ID) is:{" "}
+                  <strong>{recoveredUsername}</strong> (Also sent via WhatsApp,
+                  SMS & Email)
+                </div>
+              )}
+
+              <button
+                type="button"
+                className="link-btn center"
+                onClick={() => switchView("login")}
+              >
+                Back to Login
+              </button>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

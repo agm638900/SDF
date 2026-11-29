@@ -47,6 +47,9 @@ export default function HamburgerMenu({
           <button onClick={() => handleClick("records")}>
             Cab & Food Records
           </button>
+          <button onClick={() => handleClick("adminMonitor")}>
+            Users & Bookings Monitor
+          </button>
           <button onClick={() => handleClick("support")}>
             Customer Support
           </button>

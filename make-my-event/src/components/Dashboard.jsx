@@ -1,6 +1,11 @@
 import { useState } from "react";
 import { INDIAN_CITIES } from "../data/indianCities";
 import { CAB_OPTIONS, EVENT_CATEGORIES, FOOD_MENU } from "../data/mockEvents";
+import {
+  downloadReceiptPdf,
+  isCloudEnabled,
+  sendMultiChannelDispatch
+} from "../utils/cloudAndComms";
 import BookingModal from "./BookingModal";
 import HamburgerMenu from "./HamburgerMenu";
 import TicketReceipt from "./TicketReceipt";
@@ -72,17 +77,25 @@ const calculateCancellationRefund = (ticket) => {
 
 export default function Dashboard({
   currentUser,
+  allUsers,
+  allTicketsByUser,
+  allFoodOrdersByUser,
+  allCabBookingsByUser,
+  activityFeed,
   events,
   tickets,
   foodOrders,
   cabBookings,
   walletBalance,
+  walletLastMethod,
   walletTransactions,
   onCompleteBooking,
   onCancelTicket,
   onBookCab,
   onCancelCab,
   onDepositWallet,
+  onRefundWalletToBank,
+  onDeleteAccount,
   onUpdateProfile,
   onCompleteFoodOrder,
   onCreateEvent,
@@ -99,9 +112,10 @@ export default function Dashboard({
   const [cancelModalTicket, setCancelModalTicket] = useState(null);
   const [toast, setToast] = useState("");
 
-  // Cab Booking Modal States
+  // Cab Booking Modal States + GPS Current Location
   const [cabModalTicket, setCabModalTicket] = useState(null);
   const [cabPickup, setCabPickup] = useState("");
+  const [cabLocating, setCabLocating] = useState(false);
   const [cabTripDate, setCabTripDate] = useState("");
   const [cabTripTime, setCabTripTime] = useState("");
   const [selectedCabId, setSelectedCabId] = useState(CAB_OPTIONS[0].id);
@@ -110,11 +124,15 @@ export default function Dashboard({
   const [cabError, setCabError] = useState("");
   const [latestCabReceipt, setLatestCabReceipt] = useState(null);
 
-  // Records Modal States (Cab & Food)
+  // Records Modal States
   const [recordsTab, setRecordsTab] = useState("cab");
   const [selectedCabRecordId, setSelectedCabRecordId] = useState(null);
   const [selectedFoodRecordId, setSelectedFoodRecordId] = useState(null);
 
+  // Admin Monitor filter
+  const [monitorSearch, setMonitorSearch] = useState("");
+
+  // Profile & Delete Account States
   const [isEditingProfile, setIsEditingProfile] = useState(false);
   const [profileForm, setProfileForm] = useState({
     fullName: "",
@@ -122,11 +140,19 @@ export default function Dashboard({
     email: "",
     dob: ""
   });
+  const [showDeleteFlow, setShowDeleteFlow] = useState(false);
+  const [deleteOtpSent, setDeleteOtpSent] = useState("");
+  const [deleteOtpInput, setDeleteOtpInput] = useState("");
+  const [deleteOtpVerified, setDeleteOtpVerified] = useState(false);
+  const [deleteWaLink, setDeleteWaLink] = useState("");
 
+  // Wallet States
   const [depositAmount, setDepositAmount] = useState("");
   const [depositGateway, setDepositGateway] = useState("UPI");
   const [depositRef, setDepositRef] = useState("");
+  const [walletRefundNotice, setWalletRefundNotice] = useState("");
 
+  // Food States
   const [foodTicketInput, setFoodTicketInput] = useState("");
   const [verifiedFoodTicket, setVerifiedFoodTicket] = useState(null);
   const [foodCart, setFoodCart] = useState({});
@@ -163,7 +189,7 @@ export default function Dashboard({
 
   const showToast = (msg) => {
     setToast(msg);
-    setTimeout(() => setToast(""), 3500);
+    setTimeout(() => setToast(""), 4200);
   };
 
   const getCategoryImage = (categoryName) => {
@@ -183,6 +209,44 @@ export default function Dashboard({
     setLatestCabReceipt(null);
   };
 
+  const handleUseCurrentLocation = () => {
+    if (!navigator.geolocation) {
+      setCabError("Geolocation is not supported by this browser.");
+      return;
+    }
+    setCabLocating(true);
+    setCabError("");
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        const { latitude, longitude } = pos.coords;
+        let resolvedAddress = `Current GPS Location (${latitude.toFixed(5)}, ${longitude.toFixed(5)})`;
+        try {
+          const resp = await fetch(
+            `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${latitude}&lon=${longitude}`
+          );
+          if (resp.ok) {
+            const geo = await resp.json();
+            if (geo.display_name) {
+              resolvedAddress = geo.display_name;
+            }
+          }
+        } catch {
+          // Keep coordinate fallback if offline
+        }
+        setCabPickup(resolvedAddress);
+        setCabLocating(false);
+        showToast("Current GPS location captured for cab pickup.");
+      },
+      () => {
+        setCabLocating(false);
+        setCabError(
+          "Location access denied. Please allow location permission in your browser or enter pickup manually."
+        );
+      },
+      { enableHighAccuracy: true, timeout: 8000 }
+    );
+  };
+
   const openModal = (modalName) => {
     if (modalName === "profile" && currentUser) {
       setProfileForm({
@@ -192,6 +256,14 @@ export default function Dashboard({
         dob: currentUser.dob
       });
       setIsEditingProfile(false);
+      setShowDeleteFlow(false);
+      setDeleteOtpSent("");
+      setDeleteOtpInput("");
+      setDeleteOtpVerified(false);
+      setDeleteWaLink("");
+    }
+    if (modalName === "wallet") {
+      setWalletRefundNotice("");
     }
     if (modalName === "tickets") {
       setSelectedTicketReceipt(null);
@@ -288,6 +360,44 @@ export default function Dashboard({
     showToast("Personal information updated successfully.");
   };
 
+  const handleSendDeleteOtp = async () => {
+    if (!currentUser) return;
+    if (walletBalance > 0) {
+      showToast(
+        `Please refund your remaining Wallet balance (₹${walletBalance}) before deleting your account.`
+      );
+      return;
+    }
+    const otp = String(Math.floor(100000 + Math.random() * 900000));
+    setDeleteOtpSent(otp);
+    setDeleteOtpVerified(false);
+    const dispatch = await sendMultiChannelDispatch({
+      mobile: currentUser.mobile,
+      email: currentUser.email,
+      subject: "Make My Event — Account Deletion Verification OTP",
+      message: `WARNING: Your Make My Event Account Deletion OTP is ${otp}. All past events, food orders, and cab records will be permanently erased.`
+    });
+    setDeleteWaLink(dispatch.whatsappUrl);
+    showToast(
+      `Account deletion OTP sent via WhatsApp (+91-${currentUser.mobile}) & Email (${currentUser.email}). Demo OTP: ${otp}`
+    );
+  };
+
+  const handleVerifyDeleteOtp = () => {
+    if (deleteOtpInput.trim() === deleteOtpSent && deleteOtpSent) {
+      setDeleteOtpVerified(true);
+      showToast("OTP verified. You may now confirm permanent account deletion.");
+    } else {
+      showToast("Invalid OTP. Account deletion cannot proceed without valid OTP.");
+    }
+  };
+
+  const handleConfirmAccountDelete = () => {
+    if (!deleteOtpVerified || walletBalance > 0) return;
+    onDeleteAccount(currentUser.userId);
+    setActiveModal(null);
+  };
+
   const handleWalletDepositSubmit = (e) => {
     e.preventDefault();
     const amount = Number(depositAmount);
@@ -298,7 +408,16 @@ export default function Dashboard({
     onDepositWallet(amount, depositGateway, depositRef.trim());
     setDepositAmount("");
     setDepositRef("");
+    setWalletRefundNotice("");
     showToast(`₹${amount} added to your Make My Event Wallet via ${depositGateway}.`);
+  };
+
+  const handleWalletRefundClick = () => {
+    const res = onRefundWalletToBank();
+    if (!res) return;
+    const msg = `Refund of ₹${res.refundedAmount} has been initiated and will be credited to your Bank account within 4 working days through your original payment gateway (${res.gateway}).`;
+    setWalletRefundNotice(msg);
+    showToast("Bank refund initiated (4 working days).");
   };
 
   const chosenCab =
@@ -308,10 +427,10 @@ export default function Dashboard({
   const cabTax = Math.round(cabBaseFare * 0.07);
   const cabGrandTotal = cabBaseFare + cabProcessingCharges + cabTax;
 
-  const handleConfirmCabBooking = (e) => {
+  const handleConfirmCabBooking = async (e) => {
     e.preventDefault();
     if (!cabPickup.trim()) {
-      setCabError("Please enter your pickup address or landmark.");
+      setCabError("Please enter your pickup address or enable current location.");
       return;
     }
     if (!cabTripDate || !cabTripTime) {
@@ -328,8 +447,16 @@ export default function Dashboard({
     }
 
     const now = new Date();
+    const tripId = `CAB-${Math.floor(100000 + Math.random() * 900000)}`;
+    const dispatch = await sendMultiChannelDispatch({
+      mobile: currentUser.mobile,
+      email: currentUser.email,
+      subject: `Make My Event Cab Receipt — ${tripId}`,
+      message: `Cab Confirmed (${tripId})! Event: ${cabModalTicket.eventTitle} | Vehicle: ${chosenCab.type} (${chosenCab.vehicleClass}) | Pickup: ${cabPickup.trim()} | Date/Time: ${cabTripDate} ${cabTripTime} | Total Paid: Rs.${cabGrandTotal}`
+    });
+
     const tripRecord = {
-      tripId: `CAB-${Math.floor(100000 + Math.random() * 900000)}`,
+      tripId,
       ticketNumber: cabModalTicket.ticketNumber,
       eventTitle: cabModalTicket.eventTitle,
       pickupLocation: cabPickup.trim(),
@@ -345,13 +472,16 @@ export default function Dashboard({
       totalFare: cabGrandTotal,
       paymentMethod: cabPayMethod,
       bookedAt: now.toLocaleString("en-IN"),
+      whatsappUrl: dispatch.whatsappUrl,
       cancelled: false
     };
 
     onBookCab(tripRecord, cabPayMethod === "Make My Event Wallet");
     setLatestCabReceipt(tripRecord);
     setCabError("");
-    showToast(`Cab booked (${tripRecord.tripId})! Saved in Cab & Food Records.`);
+    showToast(
+      `Cab booked (${tripRecord.tripId})! Sent via WhatsApp, SMS & Email.`
+    );
   };
 
   const handleCancelCabTrip = (trip) => {
@@ -423,7 +553,7 @@ export default function Dashboard({
   const foodGst = Math.round(foodSubtotal * 0.05);
   const foodGrandTotal = foodSubtotal + foodGst;
 
-  const handleFoodPayment = (e) => {
+  const handleFoodPayment = async (e) => {
     e.preventDefault();
     if (selectedFoodItems.length === 0) {
       setFoodError("Add at least one food item to place an order.");
@@ -439,8 +569,16 @@ export default function Dashboard({
     }
 
     const now = new Date();
+    const billId = `FOOD-${Math.floor(100000 + Math.random() * 900000)}`;
+    const dispatch = await sendMultiChannelDispatch({
+      mobile: currentUser.mobile,
+      email: currentUser.email,
+      subject: `Make My Event Food Bill — ${billId}`,
+      message: `Food Order Confirmed (${billId}) for ${verifiedFoodTicket.eventTitle} [Ticket: ${verifiedFoodTicket.ticketNumber}] | Items: ${foodTotalQty} | Subtotal: Rs.${foodSubtotal} | GST (5%): Rs.${foodGst} | Grand Total Paid: Rs.${foodGrandTotal}`
+    });
+
     const orderRecord = {
-      billId: `FOOD-${Math.floor(100000 + Math.random() * 900000)}`,
+      billId,
       ticketNumber: verifiedFoodTicket.ticketNumber,
       eventTitle: verifiedFoodTicket.eventTitle,
       items: selectedFoodItems,
@@ -454,14 +592,15 @@ export default function Dashboard({
         hour: "2-digit",
         minute: "2-digit"
       }),
-      orderedAt: now.toLocaleString("en-IN")
+      orderedAt: now.toLocaleString("en-IN"),
+      whatsappUrl: dispatch.whatsappUrl
     };
 
     onCompleteFoodOrder(orderRecord, foodPayMethod === "Make My Event Wallet");
     setLatestFoodBill(orderRecord);
     setFoodCart({});
     setFoodError("");
-    showToast("Food payment successful! Saved in Cab & Food Records.");
+    showToast("Food bill generated & sent via WhatsApp, SMS & Email!");
   };
 
   const handleCreateEventSubmit = (e) => {
@@ -519,6 +658,52 @@ export default function Dashboard({
     if (bottomFilter === "popular") return "Most Popular Events";
     return `Search Results for "${searchQuery.trim()}"`;
   };
+
+  const downloadTicketPdf = (ticket) =>
+    downloadReceiptPdf({
+      title: `${ticket.eventTitle} — E-Ticket`,
+      subtitle: `Ticket No: ${ticket.ticketNumber} | Booking ID: ${ticket.bookingId}`,
+      rows: [
+        ["Venue & City", `${ticket.venue}, ${ticket.city}`],
+        ["Date & Time", `${ticket.date} at ${ticket.time}`],
+        ["Members & Seats", `${ticket.memberCount} (${ticket.seatNumbers.join(", ")})`],
+        ["Base Fare", `₹${ticket.baseFare}`],
+        ["Tax (13%)", `₹${ticket.tax}`],
+        ["Processing Charges", `₹${ticket.processingCharges}`],
+        ["Grand Total Paid", `₹${ticket.grandTotal} (${ticket.paymentMethod})`]
+      ],
+      footerNote: `Dispatched to Mobile +91-${ticket.sentToMobile} & Email ${ticket.sentToEmail}`
+    });
+
+  const downloadCabPdf = (cab) =>
+    downloadReceiptPdf({
+      title: `Cab Trip Receipt — ${cab.tripId}`,
+      subtitle: `Event: ${cab.eventTitle} | Linked Ticket: ${cab.ticketNumber}`,
+      rows: [
+        ["Vehicle Type & Class", `${cab.vehicleType} (${cab.vehicleClass})`],
+        ["Pickup Location", cab.pickupLocation],
+        ["Drop Location", cab.dropLocation],
+        ["Trip Date & Time", `${cab.tripDate} at ${cab.tripTime}`],
+        ["Base Cab Fare", `₹${cab.baseFare}`],
+        ["Processing Charges (5%)", `₹${cab.processingCharges}`],
+        ["Taxes (7%)", `₹${cab.tax}`],
+        ["Total Fare Paid", `₹${cab.totalFare} (${cab.paymentMethod})`]
+      ],
+      footerNote: `Status: ${getCabStatus(cab).toUpperCase()} • Booked on ${cab.bookedAt}`
+    });
+
+  const downloadFoodPdf = (ord) =>
+    downloadReceiptPdf({
+      title: `Venue Food Bill — ${ord.billId}`,
+      subtitle: `Event: ${ord.eventTitle} | Ticket: ${ord.ticketNumber}`,
+      rows: [
+        ...ord.items.map((it) => [`${it.name} × ${it.qty}`, `₹${it.lineTotal}`]),
+        ["Subtotal", `₹${ord.subtotal}`],
+        ["GST (5%)", `₹${ord.gst}`],
+        ["Grand Total Paid", `₹${ord.grandTotal} (${ord.paymentMethod})`]
+      ],
+      footerNote: `Ordered on ${ord.orderedAt}`
+    });
 
   return (
     <div className="dashboard">
@@ -848,7 +1033,8 @@ export default function Dashboard({
             className={`modal-box ${
               activeModal === "tickets" ||
               activeModal === "orderFood" ||
-              activeModal === "records"
+              activeModal === "records" ||
+              activeModal === "adminMonitor"
                 ? "modal-box-lg"
                 : ""
             }`}
@@ -861,6 +1047,8 @@ export default function Dashboard({
                 {activeModal === "tickets" &&
                   (activeReceiptTicket ? "Ticket Receipt" : "My Tickets")}
                 {activeModal === "records" && "Cab & Food Booking Records"}
+                {activeModal === "adminMonitor" &&
+                  "Users & Bookings Monitor"}
                 {activeModal === "support" && "Customer Support"}
                 {activeModal === "createEvent" && "Create an Event"}
                 {activeModal === "orderFood" && "Order Venue Food"}
@@ -874,38 +1062,140 @@ export default function Dashboard({
             </div>
 
             {activeModal === "profile" && (
-              <div className="modal-body">
+              <div className="modal-body auth-subform">
                 {!currentUser ? (
                   <p>
                     You are browsing as a guest. Please log in to view or edit
                     your profile.
                   </p>
                 ) : !isEditingProfile ? (
-                  <div className="profile-details">
-                    <p>
-                      <strong>Full Name:</strong> {currentUser.fullName}
-                    </p>
-                    <p>
-                      <strong>User ID:</strong> {currentUser.userId}
-                    </p>
-                    <p>
-                      <strong>Mobile:</strong> {currentUser.mobile}
-                    </p>
-                    <p>
-                      <strong>Email:</strong> {currentUser.email}
-                    </p>
-                    <p>
-                      <strong>Date of Birth:</strong> {currentUser.dob}
-                    </p>
-                    <button
-                      type="button"
-                      className="btn-primary"
-                      style={{ marginTop: "10px" }}
-                      onClick={() => setIsEditingProfile(true)}
-                    >
-                      Edit Details
-                    </button>
-                  </div>
+                  <>
+                    <div className="profile-details">
+                      <p>
+                        <strong>Full Name:</strong> {currentUser.fullName}
+                      </p>
+                      <p>
+                        <strong>User ID:</strong> {currentUser.userId}
+                      </p>
+                      <p>
+                        <strong>Mobile:</strong> {currentUser.mobile}
+                      </p>
+                      <p>
+                        <strong>Email:</strong> {currentUser.email}
+                      </p>
+                      <p>
+                        <strong>Date of Birth:</strong> {currentUser.dob}
+                      </p>
+                    </div>
+
+                    <div className="modal-actions-row">
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        onClick={() => setIsEditingProfile(true)}
+                      >
+                        Edit Details
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-danger-outline"
+                        onClick={() => setShowDeleteFlow((prev) => !prev)}
+                      >
+                        Delete My Account
+                      </button>
+                    </div>
+
+                    {showDeleteFlow && (
+                      <div className="delete-account-box">
+                        <h4>Permanent Account Deletion</h4>
+                        <p className="delete-warning-text">
+                          Warning: Deleting your account will permanently erase
+                          all your past data, including booked events, food
+                          orders, and cab trip records. This action cannot be
+                          undone.
+                        </p>
+
+                        {walletBalance > 0 ? (
+                          <div className="alert error">
+                            <p>
+                              You still have <strong>₹{walletBalance}</strong>{" "}
+                              in your Make My Event Wallet. You must refund your
+                              Wallet balance before deleting your account.
+                            </p>
+                            <button
+                              type="button"
+                              className="btn-primary btn-sm"
+                              style={{ marginTop: "8px" }}
+                              onClick={() => openModal("wallet")}
+                            >
+                              Go to Wallet & Initiate Refund
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="auth-subform">
+                            <p className="event-meta">
+                              Wallet Balance: <strong>₹0</strong> (Cleared).
+                              Mandatory OTP verification via WhatsApp (+91-
+                              {currentUser.mobile}) & Email ({currentUser.email})
+                              is required to complete deletion.
+                            </p>
+
+                            <div className="otp-row">
+                              <button
+                                type="button"
+                                className="btn-secondary"
+                                onClick={handleSendDeleteOtp}
+                              >
+                                Send Deletion OTP (WhatsApp & Email)
+                              </button>
+                              {deleteWaLink && (
+                                <a
+                                  href={deleteWaLink}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="wa-dispatch-link"
+                                >
+                                  Open WhatsApp ↗
+                                </a>
+                              )}
+                            </div>
+
+                            {deleteOtpSent && !deleteOtpVerified && (
+                              <div className="otp-row">
+                                <input
+                                  type="text"
+                                  maxLength={6}
+                                  placeholder="Enter 6-digit Deletion OTP"
+                                  value={deleteOtpInput}
+                                  onChange={(e) =>
+                                    setDeleteOtpInput(e.target.value)
+                                  }
+                                />
+                                <button
+                                  type="button"
+                                  className="btn-primary"
+                                  onClick={handleVerifyDeleteOtp}
+                                >
+                                  Verify OTP
+                                </button>
+                              </div>
+                            )}
+
+                            <button
+                              type="button"
+                              className="btn-danger"
+                              disabled={!deleteOtpVerified}
+                              onClick={handleConfirmAccountDelete}
+                            >
+                              {deleteOtpVerified
+                                ? "Confirm & Permanently Delete My Account"
+                                : "Verify WhatsApp & Email OTP to Unlock Delete"}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </>
                 ) : (
                   <form className="auth-subform" onSubmit={handleProfileSave}>
                     <label>
@@ -989,9 +1279,24 @@ export default function Dashboard({
                 ) : (
                   <>
                     <div className="wallet-balance-card">
-                      <span>Available Balance</span>
-                      <h3>₹{walletBalance}</h3>
+                      <div>
+                        <span>Available Balance</span>
+                        <h3>₹{walletBalance}</h3>
+                      </div>
+                      {walletBalance > 0 && (
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          onClick={handleWalletRefundClick}
+                        >
+                          Refund to Bank Account
+                        </button>
+                      )}
                     </div>
+
+                    {walletRefundNotice && (
+                      <div className="alert success">{walletRefundNotice}</div>
+                    )}
 
                     <form
                       className="auth-subform"
@@ -1092,28 +1397,37 @@ export default function Dashboard({
                       ticket={activeReceiptTicket}
                       showCustomerCare={false}
                     />
-                    {getTicketStatus(activeReceiptTicket) === "upcoming" && (
-                      <div className="modal-actions-row">
-                        <button
-                          type="button"
-                          className="btn-primary"
-                          onClick={() =>
-                            openCabBookingModal(activeReceiptTicket)
-                          }
-                        >
-                          Book Nearest Cab
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-danger-outline"
-                          onClick={() =>
-                            setCancelModalTicket(activeReceiptTicket)
-                          }
-                        >
-                          Cancel Booking
-                        </button>
-                      </div>
-                    )}
+                    <div className="modal-actions-row">
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        onClick={() => downloadTicketPdf(activeReceiptTicket)}
+                      >
+                        Download Ticket PDF
+                      </button>
+                      {getTicketStatus(activeReceiptTicket) === "upcoming" && (
+                        <>
+                          <button
+                            type="button"
+                            className="btn-primary"
+                            onClick={() =>
+                              openCabBookingModal(activeReceiptTicket)
+                            }
+                          >
+                            Book Nearest Cab
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-danger-outline"
+                            onClick={() =>
+                              setCancelModalTicket(activeReceiptTicket)
+                            }
+                          >
+                            Cancel Booking
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
                 ) : tickets.length === 0 ? (
                   <p>No tickets booked yet.</p>
@@ -1149,30 +1463,42 @@ export default function Dashboard({
                               {status.toUpperCase()}
                             </span>
                             <small>{ticket.ticketNumber}</small>
-                            {status === "upcoming" && (
-                              <div className="ticket-row-actions">
-                                <button
-                                  type="button"
-                                  className="btn-primary btn-xs"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    openCabBookingModal(ticket);
-                                  }}
-                                >
-                                  Book Cab
-                                </button>
-                                <button
-                                  type="button"
-                                  className="btn-danger-outline btn-xs"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setCancelModalTicket(ticket);
-                                  }}
-                                >
-                                  Cancel Booking
-                                </button>
-                              </div>
-                            )}
+                            <div className="ticket-row-actions">
+                              <button
+                                type="button"
+                                className="btn-secondary btn-xs"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  downloadTicketPdf(ticket);
+                                }}
+                              >
+                                PDF
+                              </button>
+                              {status === "upcoming" && (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="btn-primary btn-xs"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      openCabBookingModal(ticket);
+                                    }}
+                                  >
+                                    Book Cab
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn-danger-outline btn-xs"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setCancelModalTicket(ticket);
+                                    }}
+                                  >
+                                    Cancel
+                                  </button>
+                                </>
+                              )}
+                            </div>
                           </div>
                         </div>
                       );
@@ -1332,17 +1658,28 @@ export default function Dashboard({
                                     </div>
                                   </div>
 
-                                  {status === "upcoming" && (
+                                  <div className="modal-actions-row">
                                     <button
                                       type="button"
-                                      className="btn-danger"
+                                      className="btn-secondary"
                                       onClick={() =>
-                                        handleCancelCabTrip(selectedCabRecord)
+                                        downloadCabPdf(selectedCabRecord)
                                       }
                                     >
-                                      Cancel Trip
+                                      Download Cab PDF
                                     </button>
-                                  )}
+                                    {status === "upcoming" && (
+                                      <button
+                                        type="button"
+                                        className="btn-danger"
+                                        onClick={() =>
+                                          handleCancelCabTrip(selectedCabRecord)
+                                        }
+                                      >
+                                        Cancel Trip
+                                      </button>
+                                    )}
+                                  </div>
                                 </div>
                               </div>
                             );
@@ -1522,6 +1859,16 @@ export default function Dashboard({
                                       </span>
                                     </div>
                                   </div>
+
+                                  <button
+                                    type="button"
+                                    className="btn-secondary"
+                                    onClick={() =>
+                                      downloadFoodPdf(selectedFoodRecord)
+                                    }
+                                  >
+                                    Download Food Bill PDF
+                                  </button>
                                 </div>
                               </div>
                             );
@@ -1583,6 +1930,144 @@ export default function Dashboard({
                       </>
                     )}
                   </>
+                )}
+              </div>
+            )}
+
+            {activeModal === "adminMonitor" && (
+              <div className="modal-body auth-subform">
+                <div className="monitor-stats-grid">
+                  <div className="monitor-stat-card">
+                    <span>Total Registered Users</span>
+                    <strong>{allUsers.length}</strong>
+                  </div>
+                  <div className="monitor-stat-card">
+                    <span>Total Event Tickets</span>
+                    <strong>
+                      {Object.values(allTicketsByUser).reduce(
+                        (s, arr) => s + arr.length,
+                        0
+                      )}
+                    </strong>
+                  </div>
+                  <div className="monitor-stat-card">
+                    <span>Total Cab Trips</span>
+                    <strong>
+                      {Object.values(allCabBookingsByUser).reduce(
+                        (s, arr) => s + arr.length,
+                        0
+                      )}
+                    </strong>
+                  </div>
+                  <div className="monitor-stat-card">
+                    <span>Total Food Orders</span>
+                    <strong>
+                      {Object.values(allFoodOrdersByUser).reduce(
+                        (s, arr) => s + arr.length,
+                        0
+                      )}
+                    </strong>
+                  </div>
+                </div>
+
+                {!isCloudEnabled() && (
+                  <p className="event-meta">
+                    Note: Add your free Supabase keys in{" "}
+                    <code>src/utils/cloudAndComms.js</code> to automatically
+                    sync registrations and bookings made on other phones/devices
+                    in real time.
+                  </p>
+                )}
+
+                <input
+                  type="text"
+                  placeholder="Search user by name, User ID, or mobile number..."
+                  value={monitorSearch}
+                  onChange={(e) => setMonitorSearch(e.target.value)}
+                />
+
+                <div className="my-tickets-list">
+                  {allUsers
+                    .filter((u) => {
+                      const q = monitorSearch.trim().toLowerCase();
+                      if (!q) return true;
+                      return (
+                        u.fullName.toLowerCase().includes(q) ||
+                        u.userId.toLowerCase().includes(q) ||
+                        u.mobile.includes(q) ||
+                        u.email.toLowerCase().includes(q)
+                      );
+                    })
+                    .map((u) => {
+                      const uTickets = allTicketsByUser[u.userId] || [];
+                      const uCabs = allCabBookingsByUser[u.userId] || [];
+                      const uFoods = allFoodOrdersByUser[u.userId] || [];
+                      return (
+                        <div key={u.userId} className="receipt-card">
+                          <strong>
+                            {u.fullName} (@{u.userId})
+                          </strong>
+                          <p className="event-meta">
+                            Mobile: <strong>+91-{u.mobile}</strong> | Email:{" "}
+                            <strong>{u.email}</strong>
+                          </p>
+                          <p className="event-meta">
+                            Booked Events: <strong>{uTickets.length}</strong> |
+                            Cab Trips: <strong>{uCabs.length}</strong> | Food
+                            Orders: <strong>{uFoods.length}</strong>
+                          </p>
+                          {uTickets.length > 0 && (
+                            <p className="event-meta">
+                              Events:{" "}
+                              {uTickets
+                                .map(
+                                  (t) =>
+                                    `${t.eventTitle} (${t.ticketNumber}, ₹${t.grandTotal})`
+                                )
+                                .join(" • ")}
+                            </p>
+                          )}
+                          {uCabs.length > 0 && (
+                            <p className="event-meta">
+                              Cabs:{" "}
+                              {uCabs
+                                .map(
+                                  (c) =>
+                                    `${c.vehicleType} [${c.tripId}] ₹${c.totalFare}`
+                                )
+                                .join(" • ")}
+                            </p>
+                          )}
+                          {uFoods.length > 0 && (
+                            <p className="event-meta">
+                              Food:{" "}
+                              {uFoods
+                                .map(
+                                  (f) =>
+                                    `${f.billId} (${f.totalQuantity} items, ₹${f.grandTotal})`
+                                )
+                                .join(" • ")}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
+                </div>
+
+                {activityFeed.length > 0 && (
+                  <div className="wallet-history">
+                    <h4>Recent User Activity Log</h4>
+                    <ul>
+                      {activityFeed.slice(0, 10).map((act) => (
+                        <li key={act.id}>
+                          <span>
+                            <strong>{act.summary}</strong>
+                            <small>{act.timestamp}</small>
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
                 )}
               </div>
             )}
@@ -1724,7 +2209,8 @@ export default function Dashboard({
                       <strong>{latestFoodBill.totalQuantity}</strong>
                     </p>
                     <p className="receipt-sub">
-                      Paid via <strong>{latestFoodBill.paymentMethod}</strong>
+                      Sent via WhatsApp, SMS & Email to{" "}
+                      <strong>+91-{currentUser.mobile}</strong>
                     </p>
                     <div className="bill-table">
                       {latestFoodBill.items.map((item) => (
@@ -1748,13 +2234,33 @@ export default function Dashboard({
                         <span>₹{latestFoodBill.grandTotal}</span>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      className="btn-primary"
-                      onClick={() => setActiveModal(null)}
-                    >
-                      Done
-                    </button>
+                    <div className="modal-actions-row">
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        onClick={() => downloadFoodPdf(latestFoodBill)}
+                      >
+                        Download Bill PDF
+                      </button>
+                      {latestFoodBill.whatsappUrl && (
+                        <a
+                          href={latestFoodBill.whatsappUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="btn-outline"
+                          style={{ textDecoration: "none", textAlign: "center" }}
+                        >
+                          Send on WhatsApp
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        onClick={() => setActiveModal(null)}
+                      >
+                        Done
+                      </button>
+                    </div>
                   </div>
                 ) : !verifiedFoodTicket ? (
                   <>
@@ -1973,8 +2479,8 @@ export default function Dashboard({
                       <strong>Drop:</strong> {latestCabReceipt.dropLocation}
                     </p>
                     <p>
-                      <strong>Payment Mode:</strong>{" "}
-                      {latestCabReceipt.paymentMethod}
+                      <strong>Sent via WhatsApp, SMS & Email to:</strong> +91-
+                      {currentUser.mobile}
                     </p>
                   </div>
 
@@ -2001,13 +2507,21 @@ export default function Dashboard({
                     <button
                       type="button"
                       className="btn-secondary"
-                      onClick={() => {
-                        setCabModalTicket(null);
-                        openModal("records");
-                      }}
+                      onClick={() => downloadCabPdf(latestCabReceipt)}
                     >
-                      View in Cab Records
+                      Download Cab PDF
                     </button>
+                    {latestCabReceipt.whatsappUrl && (
+                      <a
+                        href={latestCabReceipt.whatsappUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="btn-outline"
+                        style={{ textDecoration: "none", textAlign: "center" }}
+                      >
+                        Send on WhatsApp
+                      </a>
+                    )}
                     <button
                       type="button"
                       className="btn-primary"
@@ -2037,13 +2551,25 @@ export default function Dashboard({
 
                   <label>
                     Pickup Location
-                    <input
-                      type="text"
-                      placeholder="Enter pickup address / landmark"
-                      value={cabPickup}
-                      onChange={(e) => setCabPickup(e.target.value)}
-                      required
-                    />
+                    <div className="otp-row" style={{ marginTop: "6px" }}>
+                      <input
+                        type="text"
+                        placeholder="Enter pickup address or use GPS location"
+                        value={cabPickup}
+                        onChange={(e) => setCabPickup(e.target.value)}
+                        required
+                      />
+                      <button
+                        type="button"
+                        className="btn-secondary btn-sm"
+                        onClick={handleUseCurrentLocation}
+                        disabled={cabLocating}
+                      >
+                        {cabLocating
+                          ? "Locating..."
+                          : "Use Current Location"}
+                      </button>
+                    </div>
                   </label>
 
                   <div className="form-row-2">
