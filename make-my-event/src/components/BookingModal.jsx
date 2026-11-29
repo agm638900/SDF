@@ -2,7 +2,7 @@ import { useState } from "react";
 import {
   downloadReceiptPdf,
   sendMultiChannelDispatch
-} from "../utils/cloudAndComms";
+} from "../utils/notificationService";
 import TicketReceipt from "./TicketReceipt";
 
 const PROCESSING_CHARGE = 49;

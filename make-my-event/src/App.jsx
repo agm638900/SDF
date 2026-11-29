@@ -2,10 +2,7 @@ import { useEffect, useState } from "react";
 import AuthPage from "./components/AuthPage";
 import Dashboard from "./components/Dashboard";
 import { INITIAL_EVENTS } from "./data/mockEvents";
-import {
-  fetchCloudActivity,
-  pushActivityToCloud
-} from "./utils/cloudAndComms";
+import { notifyOwnerEvent } from "./utils/notificationService";
 import "./App.css";
 
 const formatDateInput = (d) => {
@@ -169,8 +166,7 @@ const DEFAULT_USERS = [
     email: "demo@makemyevent.in",
     dob: "2004-05-10",
     userId: "demo",
-    password: "Demo@123",
-    registeredAt: "Initial Seed"
+    password: "Demo@123"
   }
 ];
 
@@ -186,6 +182,9 @@ const loadStored = (key, fallback) => {
 export default function App() {
   const [users, setUsers] = useState(() =>
     loadStored("mme_users_v2", DEFAULT_USERS)
+  );
+  const [ownerAuditLogs, setOwnerAuditLogs] = useState(() =>
+    loadStored("mme_owner_audit_v1", [])
   );
   const [currentUserId, setCurrentUserId] = useState(null);
   const [isGuest, setIsGuest] = useState(false);
@@ -205,7 +204,6 @@ export default function App() {
     loadStored("mme_wallets_v2", {
       demo: {
         balance: 3000,
-        lastDepositMethod: "UPI",
         transactions: [
           {
             id: 1,
@@ -218,13 +216,14 @@ export default function App() {
       }
     })
   );
-  const [activityFeed, setActivityFeed] = useState(() =>
-    loadStored("mme_activity_feed_v1", [])
-  );
 
   useEffect(() => {
     localStorage.setItem("mme_users_v2", JSON.stringify(users));
   }, [users]);
+
+  useEffect(() => {
+    localStorage.setItem("mme_owner_audit_v1", JSON.stringify(ownerAuditLogs));
+  }, [ownerAuditLogs]);
 
   useEffect(() => {
     localStorage.setItem("mme_custom_events_v1", JSON.stringify(customEvents));
@@ -246,41 +245,21 @@ export default function App() {
     localStorage.setItem("mme_wallets_v2", JSON.stringify(walletsByUser));
   }, [walletsByUser]);
 
-  useEffect(() => {
-    localStorage.setItem("mme_activity_feed_v1", JSON.stringify(activityFeed));
-  }, [activityFeed]);
-
-  // Pull shared cloud activity if Supabase is configured
-  useEffect(() => {
-    fetchCloudActivity().then((rows) => {
-      if (Array.isArray(rows) && rows.length > 0) {
-        setActivityFeed(rows);
-      }
-    });
-  }, []);
-
-  const recordActivity = (entry) => {
-    const fullEntry = {
-      id: Date.now(),
-      timestamp: new Date().toLocaleString("en-IN"),
-      ...entry
-    };
-    setActivityFeed((prev) => [fullEntry, ...prev]);
-    pushActivityToCloud(fullEntry);
+  const recordAudit = async (eventType, summary, nextUsersCount = users.length) => {
+    const entry = await notifyOwnerEvent(
+      eventType,
+      { summary },
+      nextUsersCount
+    );
+    setOwnerAuditLogs((prev) => [entry, ...prev]);
   };
 
   const events = [...customEvents, ...INITIAL_EVENTS];
-
-  const currentUser =
-    users.find((u) => u.userId === currentUserId) || null;
+  const currentUser = users.find((u) => u.userId === currentUserId) || null;
 
   const currentWallet = currentUser
-    ? walletsByUser[currentUser.userId] || {
-        balance: 0,
-        lastDepositMethod: "UPI",
-        transactions: []
-      }
-    : { balance: 0, lastDepositMethod: "UPI", transactions: [] };
+    ? walletsByUser[currentUser.userId] || { balance: 0, transactions: [] }
+    : { balance: 0, transactions: [] };
 
   const currentTickets = currentUser
     ? ticketsByUser[currentUser.userId] || []
@@ -294,13 +273,9 @@ export default function App() {
     ? cabBookingsByUser[currentUser.userId] || []
     : [];
 
-  const updateWallet = (userId, delta, note, depositGateway = null) => {
+  const updateWallet = (userId, delta, note) => {
     setWalletsByUser((prev) => {
-      const existing = prev[userId] || {
-        balance: 0,
-        lastDepositMethod: "UPI",
-        transactions: []
-      };
+      const existing = prev[userId] || { balance: 0, transactions: [] };
       const tx = {
         id: Date.now(),
         type: delta >= 0 ? "credit" : "debit",
@@ -311,8 +286,7 @@ export default function App() {
       return {
         ...prev,
         [userId]: {
-          balance: existing.balance + delta,
-          lastDepositMethod: depositGateway || existing.lastDepositMethod || "UPI",
+          balance: Math.max(0, existing.balance + delta),
           transactions: [tx, ...existing.transactions]
         }
       };
@@ -320,15 +294,13 @@ export default function App() {
   };
 
   const handleRegisterUser = (newUser) => {
+    const nextCount = users.length + 1;
     setUsers((prev) => [...prev, newUser]);
-    recordActivity({
-      type: "NEW_USER_REGISTERED",
-      userName: newUser.fullName,
-      userId: newUser.userId,
-      mobile: newUser.mobile,
-      email: newUser.email,
-      summary: `New user registered: ${newUser.fullName} (@${newUser.userId}, +91-${newUser.mobile})`
-    });
+    recordAudit(
+      "New User Registered",
+      `${newUser.fullName} (@${newUser.userId}) | Mobile: ${newUser.mobile} | Email: ${newUser.email} | Total Users: ${nextCount}`,
+      nextCount
+    );
   };
 
   const handleResetPassword = (userId, newPassword) => {
@@ -357,30 +329,10 @@ export default function App() {
     );
   };
 
-  const handleDepositWallet = (amount, gateway, ref) => {
-    if (!currentUser) return;
-    updateWallet(
-      currentUser.userId,
-      amount,
-      `Deposit via ${gateway}${ref ? ` (${ref})` : ""}`,
-      gateway
-    );
-  };
-
-  const handleRefundWalletToBank = () => {
-    if (!currentUser || currentWallet.balance <= 0) return null;
-    const refundedAmount = currentWallet.balance;
-    const gateway = currentWallet.lastDepositMethod || "Original Payment Gateway";
-    updateWallet(
-      currentUser.userId,
-      -refundedAmount,
-      `Bank Account Refund Initiated via ${gateway} (4 working days)`
-    );
-    return { refundedAmount, gateway };
-  };
-
   const handleDeleteAccount = (userId) => {
     const target = users.find((u) => u.userId === userId);
+    const nextCount = Math.max(0, users.length - 1);
+
     setUsers((prev) => prev.filter((u) => u.userId !== userId));
     setTicketsByUser((prev) => {
       const copy = { ...prev };
@@ -402,18 +354,36 @@ export default function App() {
       delete copy[userId];
       return copy;
     });
+
     if (target) {
-      recordActivity({
-        type: "ACCOUNT_DELETED",
-        userName: target.fullName,
-        userId: target.userId,
-        mobile: target.mobile,
-        email: target.email,
-        summary: `Account deleted: ${target.fullName} (@${target.userId})`
-      });
+      recordAudit(
+        "User Account Deleted",
+        `${target.fullName} (@${target.userId}) deleted account after OTP verification. Remaining Users: ${nextCount}`,
+        nextCount
+      );
     }
     setCurrentUserId(null);
     setIsGuest(false);
+  };
+
+  const handleDepositWallet = (amount, gateway, ref) => {
+    if (!currentUser) return;
+    updateWallet(
+      currentUser.userId,
+      amount,
+      `Deposit via ${gateway}${ref ? ` (${ref})` : ""}`
+    );
+  };
+
+  const handleRefundWalletToBank = () => {
+    if (!currentUser) return;
+    const bal = currentWallet.balance;
+    if (bal <= 0) return;
+    updateWallet(
+      currentUser.userId,
+      -bal,
+      `Bank Refund Initiated (4 Working Days via Original Gateway)`
+    );
   };
 
   const handleCompleteBooking = (ticket, paidViaWallet) => {
@@ -429,14 +399,10 @@ export default function App() {
         `Ticket Booking: ${ticket.eventTitle} (${ticket.ticketNumber})`
       );
     }
-    recordActivity({
-      type: "EVENT_BOOKED",
-      userName: currentUser.fullName,
-      userId: currentUser.userId,
-      mobile: currentUser.mobile,
-      email: currentUser.email,
-      summary: `${currentUser.fullName} (+91-${currentUser.mobile}) booked ${ticket.memberCount} ticket(s) for ${ticket.eventTitle} [${ticket.ticketNumber}] — ₹${ticket.grandTotal}`
-    });
+    recordAudit(
+      "Event Ticket Booked",
+      `${currentUser.fullName} (${currentUser.mobile}) booked ${ticket.memberCount} ticket(s) for "${ticket.eventTitle}" (${ticket.city}) | Ticket: ${ticket.ticketNumber} | ₹${ticket.grandTotal}`
+    );
   };
 
   const handleCancelTicket = (ticketNumber, refundPercent, refundAmount) => {
@@ -471,14 +437,10 @@ export default function App() {
         `Cab Booking: ${tripRecord.vehicleType} (${tripRecord.tripId})`
       );
     }
-    recordActivity({
-      type: "CAB_BOOKED",
-      userName: currentUser.fullName,
-      userId: currentUser.userId,
-      mobile: currentUser.mobile,
-      email: currentUser.email,
-      summary: `${currentUser.fullName} (+91-${currentUser.mobile}) booked ${tripRecord.vehicleType} (${tripRecord.tripId}) — ₹${tripRecord.totalFare}`
-    });
+    recordAudit(
+      "Cab Service Booked",
+      `${currentUser.fullName} (${currentUser.mobile}) booked ${tripRecord.vehicleType} (${tripRecord.vehicleClass}) for "${tripRecord.eventTitle}" | Pickup: ${tripRecord.pickupLocation} | ₹${tripRecord.totalFare}`
+    );
   };
 
   const handleCancelCab = (tripId) => {
@@ -516,14 +478,10 @@ export default function App() {
         `Venue Food Order (${order.billId})`
       );
     }
-    recordActivity({
-      type: "FOOD_ORDERED",
-      userName: currentUser.fullName,
-      userId: currentUser.userId,
-      mobile: currentUser.mobile,
-      email: currentUser.email,
-      summary: `${currentUser.fullName} (+91-${currentUser.mobile}) ordered ${order.totalQuantity} food item(s) [${order.billId}] — ₹${order.grandTotal}`
-    });
+    recordAudit(
+      "Venue Food Ordered",
+      `${currentUser.fullName} (${currentUser.mobile}) ordered ${order.totalQuantity} item(s) for "${order.eventTitle}" | Bill: ${order.billId} | ₹${order.grandTotal}`
+    );
   };
 
   const handleCreateEvent = (event) => {
@@ -546,16 +504,12 @@ export default function App() {
     <Dashboard
       currentUser={currentUser}
       allUsers={users}
-      allTicketsByUser={ticketsByUser}
-      allFoodOrdersByUser={foodOrdersByUser}
-      allCabBookingsByUser={cabBookingsByUser}
-      activityFeed={activityFeed}
+      ownerAuditLogs={ownerAuditLogs}
       events={events}
       tickets={currentTickets}
       foodOrders={currentFoodOrders}
       cabBookings={currentCabBookings}
       walletBalance={currentWallet.balance}
-      walletLastMethod={currentWallet.lastDepositMethod || "UPI"}
       walletTransactions={currentWallet.transactions}
       onCompleteBooking={handleCompleteBooking}
       onCancelTicket={handleCancelTicket}
@@ -563,8 +517,8 @@ export default function App() {
       onCancelCab={handleCancelCab}
       onDepositWallet={handleDepositWallet}
       onRefundWalletToBank={handleRefundWalletToBank}
-      onDeleteAccount={handleDeleteAccount}
       onUpdateProfile={handleUpdateProfile}
+      onDeleteAccount={handleDeleteAccount}
       onCompleteFoodOrder={handleCompleteFoodOrder}
       onCreateEvent={handleCreateEvent}
       onLogout={handleLogout}
