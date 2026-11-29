@@ -4,12 +4,6 @@ import { CAB_OPTIONS, EVENT_CATEGORIES, FOOD_MENU } from "../data/mockEvents";
 import BookingModal from "./BookingModal";
 import HamburgerMenu from "./HamburgerMenu";
 import TicketReceipt from "./TicketReceipt";
-import {
-  dispatchOtpChannels,
-  downloadReceiptAsPdf,
-  generateSixDigitOtp,
-  getAdminSnapshot
-} from "../utils/notificationService";
 
 const parseEventDateTime = (dateStr, timeStr = "18:00") => {
   const [year, month, day] = dateStr.split("-").map(Number);
@@ -76,25 +70,92 @@ const calculateCancellationRefund = (ticket) => {
   };
 };
 
+const downloadTicketPdf = (ticket) => {
+  const lines = [
+    "MAKE MY EVENT - E-TICKET RECEIPT",
+    "----------------------------------------",
+    `Ticket Number : ${ticket.ticketNumber}`,
+    `Booking ID    : ${ticket.bookingId}`,
+    `Event         : ${ticket.eventTitle}`,
+    `Category      : ${ticket.category}`,
+    `Venue & City  : ${ticket.venue}, ${ticket.city}`,
+    `Date & Time   : ${ticket.date} at ${ticket.time}`,
+    `Members       : ${ticket.memberCount}`,
+    `Seats         : ${(ticket.seatNumbers || []).join(", ")}`,
+    `Attendees     : ${(ticket.attendees || [])
+      .map((a) => `${a.name} (Age ${a.age}, ${a.phone})`)
+      .join("; ")}`,
+    `Base Fare     : Rs.${ticket.baseFare}`,
+    `Tax (13%)     : Rs.${ticket.tax}`,
+    `Processing    : Rs.${ticket.processingCharges}`,
+    `Grand Total   : Rs.${ticket.grandTotal}`,
+    `Payment Mode  : ${ticket.paymentMethod}`,
+    `Sent To       : Mobile ${ticket.sentToMobile} (WhatsApp & SMS) & ${ticket.sentToEmail}`
+  ];
+
+  // Minimal valid PDF generator so the downloaded file opens as a PDF document
+  const escapePdf = (str) =>
+    String(str).replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
+
+  let y = 760;
+  const contentOps = ["BT", "/F1 11 Tf"];
+  lines.forEach((line, idx) => {
+    contentOps.push(`1 0 0 1 50 ${y - idx * 20} Tm (${escapePdf(line)}) Tj`);
+  });
+  contentOps.push("ET");
+  const streamData = contentOps.join("\n");
+
+  const objects = [
+    "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj",
+    "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj",
+    "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >> endobj",
+    "4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj",
+    `5 0 obj << /Length ${streamData.length} >> stream\n${streamData}\nendstream endobj`
+  ];
+
+  let pdf = "%PDF-1.4\n";
+  const offsets = [0];
+  objects.forEach((obj) => {
+    offsets.push(pdf.length);
+    pdf += obj + "\n";
+  });
+  const xrefStart = pdf.length;
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (let i = 1; i <= objects.length; i++) {
+    pdf += `${String(offsets[i]).padStart(10, "0")} 00000 n \n`;
+  }
+  pdf += `trailer << /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF`;
+
+  const blob = new Blob([pdf], { type: "application/pdf" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${ticket.ticketNumber}.pdf`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+};
+
 export default function Dashboard({
   currentUser,
-  allUsers,
   events,
   tickets,
   foodOrders,
   cabBookings,
   walletBalance,
   walletTransactions,
+  totalUsersCount = 1,
+  activityLog = [],
   onCompleteBooking,
   onCancelTicket,
   onBookCab,
   onCancelCab,
   onDepositWallet,
-  onRefundWalletToBank,
   onUpdateProfile,
-  onDeleteAccount,
   onCompleteFoodOrder,
   onCreateEvent,
+  onDeleteAccount,
   onLogout
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -111,7 +172,7 @@ export default function Dashboard({
   // Cab Booking Modal States
   const [cabModalTicket, setCabModalTicket] = useState(null);
   const [cabPickup, setCabPickup] = useState("");
-  const [locatingGps, setLocatingGps] = useState(false);
+  const [locatingCab, setLocatingCab] = useState(false);
   const [cabTripDate, setCabTripDate] = useState("");
   const [cabTripTime, setCabTripTime] = useState("");
   const [selectedCabId, setSelectedCabId] = useState(CAB_OPTIONS[0].id);
@@ -120,15 +181,12 @@ export default function Dashboard({
   const [cabError, setCabError] = useState("");
   const [latestCabReceipt, setLatestCabReceipt] = useState(null);
 
-  // Records Modal States (Cab & Food)
+  // Records Modal States (Cab, Food & Activity)
   const [recordsTab, setRecordsTab] = useState("cab");
   const [selectedCabRecordId, setSelectedCabRecordId] = useState(null);
   const [selectedFoodRecordId, setSelectedFoodRecordId] = useState(null);
 
-  // Admin Snapshot Tab
-  const [adminTab, setAdminTab] = useState("feed");
-
-  // Profile & Delete Account States
+  // Profile & Account Deletion States
   const [isEditingProfile, setIsEditingProfile] = useState(false);
   const [profileForm, setProfileForm] = useState({
     fullName: "",
@@ -136,18 +194,16 @@ export default function Dashboard({
     email: "",
     dob: ""
   });
-  const [deleteStep, setDeleteStep] = useState(false);
+  const [deleteStepOpen, setDeleteStepOpen] = useState(false);
+  const [walletRefundInitiated, setWalletRefundInitiated] = useState(false);
   const [deleteOtpSent, setDeleteOtpSent] = useState("");
   const [deleteOtpInput, setDeleteOtpInput] = useState("");
   const [deleteError, setDeleteError] = useState("");
 
-  // Wallet States
   const [depositAmount, setDepositAmount] = useState("");
   const [depositGateway, setDepositGateway] = useState("UPI");
   const [depositRef, setDepositRef] = useState("");
-  const [walletBankRefundMsg, setWalletBankRefundMsg] = useState("");
 
-  // Food Order States
   const [foodTicketInput, setFoodTicketInput] = useState("");
   const [verifiedFoodTicket, setVerifiedFoodTicket] = useState(null);
   const [foodCart, setFoodCart] = useState({});
@@ -184,7 +240,7 @@ export default function Dashboard({
 
   const showToast = (msg) => {
     setToast(msg);
-    setTimeout(() => setToast(""), 4200);
+    setTimeout(() => setToast(""), 3500);
   };
 
   const getCategoryImage = (categoryName) => {
@@ -192,10 +248,32 @@ export default function Dashboard({
     return found ? found.image : EVENT_CATEGORIES[0].image;
   };
 
+  const handleUseCurrentLocation = () => {
+    if (!navigator.geolocation) {
+      showToast("Geolocation is not supported in this browser.");
+      return;
+    }
+    setLocatingCab(true);
+    setCabError("");
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = pos.coords.latitude.toFixed(5);
+        const lng = pos.coords.longitude.toFixed(5);
+        setCabPickup(`Current Location (${lat}, ${lng})`);
+        setLocatingCab(false);
+        showToast("Current location detected and set as pickup.");
+      },
+      () => {
+        setLocatingCab(false);
+        setCabError("Unable to fetch current location. Please check location permission or enter pickup manually.");
+      }
+    );
+  };
+
   const openCabBookingModal = (ticket) => {
     setCabModalTicket(ticket);
     setCabPickup("");
-    setLocatingGps(false);
+    setLocatingCab(false);
     setCabTripDate(ticket.date);
     setCabTripTime(ticket.time || "18:00");
     setSelectedCabId(CAB_OPTIONS[0].id);
@@ -203,41 +281,6 @@ export default function Dashboard({
     setCabPayDetail("");
     setCabError("");
     setLatestCabReceipt(null);
-  };
-
-  const handleUseCurrentLocation = () => {
-    setCabError("");
-    if (!navigator.geolocation) {
-      setCabPickup(
-        `Current GPS Location (${cabModalTicket?.city || "Bengaluru"} Central)`
-      );
-      showToast("Current location filled.");
-      return;
-    }
-    setLocatingGps(true);
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const lat = pos.coords.latitude.toFixed(5);
-        const lng = pos.coords.longitude.toFixed(5);
-        setCabPickup(
-          `Current Location (${lat}, ${lng}) — ${
-            cabModalTicket?.city || "Bengaluru"
-          }`
-        );
-        setLocatingGps(false);
-        showToast("Current GPS location captured!");
-      },
-      () => {
-        setCabPickup(
-          `Current Location — ${cabModalTicket?.city || "Bengaluru"}`
-        );
-        setLocatingGps(false);
-        showToast(
-          "Location permission unavailable; filled current city pickup point."
-        );
-      },
-      { timeout: 6000 }
-    );
   };
 
   const openModal = (modalName) => {
@@ -249,13 +292,11 @@ export default function Dashboard({
         dob: currentUser.dob
       });
       setIsEditingProfile(false);
-      setDeleteStep(false);
+      setDeleteStepOpen(false);
+      setWalletRefundInitiated(false);
       setDeleteOtpSent("");
       setDeleteOtpInput("");
       setDeleteError("");
-    }
-    if (modalName === "wallet") {
-      setWalletBankRefundMsg("");
     }
     if (modalName === "tickets") {
       setSelectedTicketReceipt(null);
@@ -264,9 +305,6 @@ export default function Dashboard({
       setRecordsTab("cab");
       setSelectedCabRecordId(null);
       setSelectedFoodRecordId(null);
-    }
-    if (modalName === "adminActivity") {
-      setAdminTab("feed");
     }
     if (modalName === "orderFood") {
       setFoodTicketInput("");
@@ -277,6 +315,54 @@ export default function Dashboard({
       setLatestFoodBill(null);
     }
     setActiveModal(modalName);
+  };
+
+  const handleWalletRefundBeforeDelete = () => {
+    setWalletRefundInitiated(true);
+    setDeleteError("");
+    showToast(
+      `Refund of ₹${walletBalance} will be initiated within 4 working days to your Bank account through your original payment gateway.`
+    );
+  };
+
+  const handleSendDeleteOtp = () => {
+    if (!currentUser) return;
+    if (walletBalance > 0 && !walletRefundInitiated) {
+      setDeleteError(
+        `Wallet balance ₹${walletBalance} is present. Please click Refund first so refund is initiated within 4 working days to your Bank account through your original payment gateway.`
+      );
+      return;
+    }
+    const otp = String(Math.floor(100000 + Math.random() * 900000));
+    setDeleteOtpSent(otp);
+    setDeleteError("");
+    showToast(
+      `Deletion OTP ${otp} sent to mobile ${currentUser.mobile} (WhatsApp & SMS) and email ${currentUser.email}.`
+    );
+  };
+
+  const handleConfirmAccountDeletion = (e) => {
+    e.preventDefault();
+    if (!deleteOtpSent) {
+      setDeleteError(
+        "OTP verification is mandatory. Click Send Deletion OTP first."
+      );
+      return;
+    }
+    if (deleteOtpInput.trim() !== deleteOtpSent) {
+      setDeleteError(
+        "Invalid OTP. Account deletion cannot proceed without valid OTP verification."
+      );
+      return;
+    }
+    if (walletBalance > 0 && !walletRefundInitiated) {
+      setDeleteError(
+        "Please initiate wallet refund before final account deletion."
+      );
+      return;
+    }
+    setActiveModal(null);
+    onDeleteAccount();
   };
 
   const cityEvents = events.filter(
@@ -355,54 +441,6 @@ export default function Dashboard({
     showToast("Personal information updated successfully.");
   };
 
-  // Delete Account Workflow (requires 0 Wallet balance + WhatsApp & Email OTP)
-  const handleInitiateDeleteAccount = () => {
-    setDeleteError("");
-    setDeleteStep(true);
-    setDeleteOtpSent("");
-    setDeleteOtpInput("");
-  };
-
-  const handleSendDeleteOtp = () => {
-    setDeleteError("");
-    if (walletBalance > 0) {
-      setDeleteError(
-        `Your Wallet still has ₹${walletBalance}. Please refund your wallet balance to your bank account in Menu → Wallet before deleting your account.`
-      );
-      return;
-    }
-    const otp = generateSixDigitOtp();
-    setDeleteOtpSent(otp);
-    setDeleteOtpInput("");
-    dispatchOtpChannels({
-      purpose: "Account Deletion Verification",
-      mobile: currentUser.mobile,
-      email: currentUser.email,
-      otp
-    });
-    showToast(
-      `Account deletion OTP sent to WhatsApp (+91-${currentUser.mobile}) & Email (${currentUser.email}). [OTP: ${otp}]`
-    );
-  };
-
-  const handleConfirmDeleteAccount = () => {
-    setDeleteError("");
-    if (walletBalance > 0) {
-      setDeleteError(
-        `Your Wallet still has ₹${walletBalance}. Refund your wallet balance first.`
-      );
-      return;
-    }
-    if (!deleteOtpSent || deleteOtpInput.trim() !== deleteOtpSent) {
-      setDeleteError(
-        "Invalid OTP. Account deletion is impossible without verifying the OTP sent to your WhatsApp and Email."
-      );
-      return;
-    }
-    setActiveModal(null);
-    onDeleteAccount();
-  };
-
   const handleWalletDepositSubmit = (e) => {
     e.preventDefault();
     const amount = Number(depositAmount);
@@ -413,19 +451,7 @@ export default function Dashboard({
     onDepositWallet(amount, depositGateway, depositRef.trim());
     setDepositAmount("");
     setDepositRef("");
-    setWalletBankRefundMsg("");
-    showToast(
-      `₹${amount} added to your Make My Event Wallet via ${depositGateway}.`
-    );
-  };
-
-  const handleWalletRefundToBank = () => {
-    if (walletBalance <= 0) return;
-    const refundedAmt = walletBalance;
-    onRefundWalletToBank();
-    const msg = `Refund of ₹${refundedAmt} will be initiated within 4 working days to your Bank account through your original payment gateway.`;
-    setWalletBankRefundMsg(msg);
-    showToast(msg);
+    showToast(`₹${amount} added to your Make My Event Wallet via ${depositGateway}.`);
   };
 
   const chosenCab =
@@ -435,27 +461,10 @@ export default function Dashboard({
   const cabTax = Math.round(cabBaseFare * 0.07);
   const cabGrandTotal = cabBaseFare + cabProcessingCharges + cabTax;
 
-  const downloadCabPdf = (cab) => {
-    downloadReceiptAsPdf({
-      filename: `${cab.tripId}_Cab_Receipt.pdf`,
-      heading: "MAKE MY EVENT - CAB BOOKING RECEIPT",
-      subheading: `${cab.eventTitle} (${cab.ticketNumber})`,
-      lines: [
-        `Trip ID: ${cab.tripId}   |   Status: ${getCabStatus(cab).toUpperCase()}`,
-        `Vehicle: ${cab.vehicleType} (${cab.vehicleClass} - ${cab.seats})`,
-        `Pickup: ${cab.pickupLocation}`,
-        `Drop: ${cab.dropLocation}`,
-        `Date & Time: ${cab.tripDate} at ${cab.tripTime}`,
-        `Base Fare: Rs. ${cab.baseFare}  |  Processing (5%): Rs. ${cab.processingCharges}  |  Taxes (7%): Rs. ${cab.tax}`,
-        `Total Fare Paid: Rs. ${cab.totalFare} via ${cab.paymentMethod}`
-      ]
-    });
-  };
-
   const handleConfirmCabBooking = (e) => {
     e.preventDefault();
     if (!cabPickup.trim()) {
-      setCabError("Please enter your pickup address or use current location.");
+      setCabError("Please enter your pickup address or landmark or use current location.");
       return;
     }
     if (!cabTripDate || !cabTripTime) {
@@ -496,7 +505,7 @@ export default function Dashboard({
     setLatestCabReceipt(tripRecord);
     setCabError("");
     showToast(
-      `Cab booked (${tripRecord.tripId})! Details sent via WhatsApp, SMS & Email.`
+      `Cab booked (${tripRecord.tripId})! Details sent via WhatsApp/SMS & Email.`
     );
   };
 
@@ -569,22 +578,6 @@ export default function Dashboard({
   const foodGst = Math.round(foodSubtotal * 0.05);
   const foodGrandTotal = foodSubtotal + foodGst;
 
-  const downloadFoodPdf = (ord) => {
-    downloadReceiptAsPdf({
-      filename: `${ord.billId}_Food_Bill.pdf`,
-      heading: "MAKE MY EVENT - VENUE FOOD BILL",
-      subheading: `${ord.eventTitle} | Ticket: ${ord.ticketNumber}`,
-      lines: [
-        `Bill ID: ${ord.billId}   |   Date & Time: ${ord.orderedAt}`,
-        ...ord.items.map(
-          (it) => `- ${it.name} x ${it.qty} (@ Rs. ${it.price}) = Rs. ${it.lineTotal}`
-        ),
-        `Subtotal: Rs. ${ord.subtotal}   |   GST (5%): Rs. ${ord.gst}`,
-        `Grand Total Paid: Rs. ${ord.grandTotal} via ${ord.paymentMethod}`
-      ]
-    });
-  };
-
   const handleFoodPayment = (e) => {
     e.preventDefault();
     if (selectedFoodItems.length === 0) {
@@ -624,7 +617,7 @@ export default function Dashboard({
     setFoodCart({});
     setFoodError("");
     showToast(
-      "Food order paid! Bill sent via WhatsApp, SMS & Email and saved in records."
+      "Food payment successful! Bill sent via WhatsApp/SMS & Email and saved in Records."
     );
   };
 
@@ -684,9 +677,6 @@ export default function Dashboard({
     return `Search Results for "${searchQuery.trim()}"`;
   };
 
-  const adminSnapshot =
-    activeModal === "adminActivity" ? getAdminSnapshot(allUsers) : null;
-
   return (
     <div className="dashboard">
       <header className="top-bar">
@@ -739,6 +729,7 @@ export default function Dashboard({
         onClose={() => setMenuOpen(false)}
         currentUser={currentUser}
         walletBalance={walletBalance}
+        totalUsersCount={totalUsersCount}
         onSelectOption={openModal}
         onLogout={onLogout}
       />
@@ -1004,7 +995,12 @@ export default function Dashboard({
           event={bookingEvent}
           currentUser={currentUser}
           walletBalance={walletBalance}
-          onCompleteBooking={onCompleteBooking}
+          onCompleteBooking={(ticket, paidViaWallet) => {
+            onCompleteBooking(ticket, paidViaWallet);
+            showToast(
+              `Ticket ${ticket.ticketNumber} generated & sent via WhatsApp/SMS & Email.`
+            );
+          }}
           onClose={() => setBookingEvent(null)}
         />
       )}
@@ -1015,8 +1011,7 @@ export default function Dashboard({
             className={`modal-box ${
               activeModal === "tickets" ||
               activeModal === "orderFood" ||
-              activeModal === "records" ||
-              activeModal === "adminActivity"
+              activeModal === "records"
                 ? "modal-box-lg"
                 : ""
             }`}
@@ -1029,8 +1024,6 @@ export default function Dashboard({
                 {activeModal === "tickets" &&
                   (activeReceiptTicket ? "Ticket Receipt" : "My Tickets")}
                 {activeModal === "records" && "Cab & Food Booking Records"}
-                {activeModal === "adminActivity" &&
-                  "Registered Users & Activity Tracker"}
                 {activeModal === "support" && "Customer Support"}
                 {activeModal === "createEvent" && "Create an Event"}
                 {activeModal === "orderFood" && "Order Venue Food"}
@@ -1044,7 +1037,7 @@ export default function Dashboard({
             </div>
 
             {activeModal === "profile" && (
-              <div className="modal-body auth-subform">
+              <div className="modal-body">
                 {!currentUser ? (
                   <p>
                     You are browsing as a guest. Please log in to view or edit
@@ -1067,11 +1060,7 @@ export default function Dashboard({
                     <p>
                       <strong>Date of Birth:</strong> {currentUser.dob}
                     </p>
-
-                    <div
-                      className="modal-actions-row"
-                      style={{ marginTop: "12px" }}
-                    >
+                    <div className="modal-actions-row" style={{ marginTop: "10px" }}>
                       <button
                         type="button"
                         className="btn-primary"
@@ -1082,87 +1071,81 @@ export default function Dashboard({
                       <button
                         type="button"
                         className="btn-danger-outline"
-                        onClick={handleInitiateDeleteAccount}
+                        onClick={() => {
+                          setDeleteStepOpen((prev) => !prev);
+                          setDeleteError("");
+                        }}
                       >
                         Delete My Account
                       </button>
                     </div>
 
-                    {deleteStep && (
-                      <div
-                        className="policy-box"
-                        style={{ marginTop: "14px" }}
-                      >
-                        <h4 style={{ color: "#fca5a5" }}>
-                          Warning: Permanent Account Deletion
-                        </h4>
-                        <p style={{ fontSize: "0.86rem", margin: "6px 0" }}>
-                          Deleting your account will permanently erase all your
-                          past data including booked events, tickets, food
-                          orders, and cab trips.
-                        </p>
+                    {deleteStepOpen && (
+                      <div className="auth-subform" style={{ marginTop: "14px" }}>
+                        {deleteError && (
+                          <div className="alert error">{deleteError}</div>
+                        )}
+                        <div className="alert error">
+                          Warning: Deleting your account may permanently remove
+                          your past data, including booked events, ordered food
+                          records, and cab booking records.
+                        </div>
 
-                        {walletBalance > 0 ? (
-                          <div className="alert error" style={{ marginTop: "8px" }}>
-                            Wallet Balance Remaining: <strong>₹{walletBalance}</strong>.
-                            Before confirming Delete My Account, please refund
-                            your wallet balance to your bank account in{" "}
-                            <strong>Menu → Wallet</strong>.
-                            <div style={{ marginTop: "8px" }}>
+                        {walletBalance > 0 && (
+                          <div className="event-mini-summary">
+                            <p>
+                              Current Wallet Balance: <strong>₹{walletBalance}</strong>
+                            </p>
+                            {!walletRefundInitiated ? (
                               <button
                                 type="button"
-                                className="btn-primary btn-sm"
-                                onClick={() => openModal("wallet")}
+                                className="btn-primary"
+                                onClick={handleWalletRefundBeforeDelete}
                               >
-                                Go to Wallet to Refund ₹{walletBalance}
+                                Refund Wallet Balance (₹{walletBalance})
                               </button>
-                            </div>
-                          </div>
-                        ) : (
-                          <div
-                            className="auth-subform"
-                            style={{ marginTop: "8px" }}
-                          >
-                            {deleteError && (
-                              <div className="alert error">{deleteError}</div>
+                            ) : (
+                              <p>
+                                Refund of <strong>₹{walletBalance}</strong>{" "}
+                                will be initiated within <strong>4 working days</strong>{" "}
+                                to your <strong>Bank account</strong> through your{" "}
+                                <strong>original payment gateway</strong>.
+                              </p>
                             )}
-                            <p style={{ fontSize: "0.84rem" }}>
-                              Wallet balance is ₹0. OTP verification sent to
-                              your registered mobile (+91-{currentUser.mobile})
-                              via WhatsApp and Email ({currentUser.email}) is
-                              mandatory to complete deletion.
-                            </p>
-                            <button
-                              type="button"
-                              className="btn-secondary"
-                              onClick={handleSendDeleteOtp}
-                            >
-                              {deleteOtpSent
-                                ? "Resend Deletion OTP (WhatsApp & Email)"
-                                : "Send Deletion OTP (WhatsApp & Email)"}
-                            </button>
+                          </div>
+                        )}
 
-                            {deleteOtpSent && (
-                              <div className="otp-verify-row">
-                                <input
-                                  type="text"
-                                  maxLength={6}
-                                  placeholder="Enter 6-digit OTP"
-                                  value={deleteOtpInput}
-                                  onChange={(e) =>
-                                    setDeleteOtpInput(e.target.value)
-                                  }
-                                />
-                                <button
-                                  type="button"
-                                  className="btn-danger"
-                                  onClick={handleConfirmDeleteAccount}
-                                >
-                                  Confirm Delete Account
-                                </button>
-                              </div>
-                            )}
-                          </div>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          onClick={handleSendDeleteOtp}
+                        >
+                          {deleteOtpSent
+                            ? "Resend OTP (WhatsApp/SMS & Email)"
+                            : "Send OTP to Mobile (WhatsApp/SMS) & Email"}
+                        </button>
+
+                        {deleteOtpSent && (
+                          <form
+                            className="auth-subform"
+                            onSubmit={handleConfirmAccountDeletion}
+                          >
+                            <label>
+                              Enter OTP for Final Account Deletion
+                              <input
+                                type="text"
+                                placeholder="Enter 6-digit OTP"
+                                value={deleteOtpInput}
+                                onChange={(e) =>
+                                  setDeleteOtpInput(e.target.value)
+                                }
+                                required
+                              />
+                            </label>
+                            <button type="submit" className="btn-danger">
+                              Confirm Delete My Account
+                            </button>
+                          </form>
                         )}
                       </div>
                     )}
@@ -1252,20 +1235,26 @@ export default function Dashboard({
                     <div className="wallet-balance-card">
                       <span>Available Balance</span>
                       <h3>₹{walletBalance}</h3>
-                      {walletBalance > 0 && (
+                    </div>
+
+                    {walletBalance > 0 && (
+                      <div className="event-mini-summary">
                         <button
                           type="button"
                           className="btn-secondary"
-                          style={{ marginTop: "8px" }}
-                          onClick={handleWalletRefundToBank}
+                          onClick={handleWalletRefundBeforeDelete}
                         >
-                          Refund ₹{walletBalance} to Bank Account
+                          Refund Wallet Balance to Bank
                         </button>
-                      )}
-                    </div>
-
-                    {walletBankRefundMsg && (
-                      <div className="alert success">{walletBankRefundMsg}</div>
+                        {walletRefundInitiated && (
+                          <p style={{ marginTop: "8px" }}>
+                            Refund of <strong>₹{walletBalance}</strong> will be
+                            initiated within <strong>4 working days</strong> to
+                            your <strong>Bank account</strong> through your{" "}
+                            <strong>original payment gateway</strong>.
+                          </p>
+                        )}
+                      </div>
                     )}
 
                     <form
@@ -1367,28 +1356,37 @@ export default function Dashboard({
                       ticket={activeReceiptTicket}
                       showCustomerCare={false}
                     />
-                    {getTicketStatus(activeReceiptTicket) === "upcoming" && (
-                      <div className="modal-actions-row">
-                        <button
-                          type="button"
-                          className="btn-primary"
-                          onClick={() =>
-                            openCabBookingModal(activeReceiptTicket)
-                          }
-                        >
-                          Book Nearest Cab
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-danger-outline"
-                          onClick={() =>
-                            setCancelModalTicket(activeReceiptTicket)
-                          }
-                        >
-                          Cancel Booking
-                        </button>
-                      </div>
-                    )}
+                    <div className="modal-actions-row">
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        onClick={() => downloadTicketPdf(activeReceiptTicket)}
+                      >
+                        Download Ticket PDF
+                      </button>
+                      {getTicketStatus(activeReceiptTicket) === "upcoming" && (
+                        <>
+                          <button
+                            type="button"
+                            className="btn-primary"
+                            onClick={() =>
+                              openCabBookingModal(activeReceiptTicket)
+                            }
+                          >
+                            Book Nearest Cab
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-danger-outline"
+                            onClick={() =>
+                              setCancelModalTicket(activeReceiptTicket)
+                            }
+                          >
+                            Cancel Booking
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
                 ) : tickets.length === 0 ? (
                   <p>No tickets booked yet.</p>
@@ -1492,6 +1490,19 @@ export default function Dashboard({
                       </button>
                     </div>
 
+                    <div className="event-mini-summary">
+                      <p>
+                        Total Registered Users on Website:{" "}
+                        <strong>{totalUsersCount}</strong> | Recorded User &
+                        Booking Activities: <strong>{activityLog.length}</strong>
+                      </p>
+                      {activityLog.length > 0 && (
+                        <p>
+                          Latest Activity: <strong>{activityLog[0].summary}</strong>
+                        </p>
+                      )}
+                    </div>
+
                     {recordsTab === "cab" && (
                       <>
                         {selectedCabRecord ? (
@@ -1553,7 +1564,7 @@ export default function Dashboard({
                                     </div>
                                     <div>
                                       <span className="meta-label">
-                                        Trip Date &amp; Time
+                                        Trip Date & Time
                                       </span>
                                       <strong>
                                         {selectedCabRecord.tripDate} at{" "}
@@ -1607,28 +1618,17 @@ export default function Dashboard({
                                     </div>
                                   </div>
 
-                                  <div className="modal-actions-row">
+                                  {status === "upcoming" && (
                                     <button
                                       type="button"
-                                      className="btn-secondary"
+                                      className="btn-danger"
                                       onClick={() =>
-                                        downloadCabPdf(selectedCabRecord)
+                                        handleCancelCabTrip(selectedCabRecord)
                                       }
                                     >
-                                      Download Cab PDF
+                                      Cancel Trip
                                     </button>
-                                    {status === "upcoming" && (
-                                      <button
-                                        type="button"
-                                        className="btn-danger"
-                                        onClick={() =>
-                                          handleCancelCabTrip(selectedCabRecord)
-                                        }
-                                      >
-                                        Cancel Trip
-                                      </button>
-                                    )}
-                                  </div>
+                                  )}
                                 </div>
                               </div>
                             );
@@ -1783,7 +1783,7 @@ export default function Dashboard({
                                   </div>
 
                                   <div className="bill-table">
-                                    <h4>Items &amp; Fare Breakdown</h4>
+                                    <h4>Items & Fare Breakdown</h4>
                                     {selectedFoodRecord.items.map((item) => (
                                       <div key={item.id} className="bill-row">
                                         <span>
@@ -1808,16 +1808,6 @@ export default function Dashboard({
                                       </span>
                                     </div>
                                   </div>
-
-                                  <button
-                                    type="button"
-                                    className="btn-secondary"
-                                    onClick={() =>
-                                      downloadFoodPdf(selectedFoodRecord)
-                                    }
-                                  >
-                                    Download Food Bill PDF
-                                  </button>
                                 </div>
                               </div>
                             );
@@ -1879,88 +1869,6 @@ export default function Dashboard({
                       </>
                     )}
                   </>
-                )}
-              </div>
-            )}
-
-            {activeModal === "adminActivity" && adminSnapshot && (
-              <div className="modal-body auth-subform">
-                <div className="wallet-balance-card">
-                  <span>Total Registered Users on Make My Event</span>
-                  <h3>{adminSnapshot.users.length} Users</h3>
-                </div>
-
-                <div className="records-tabs">
-                  <button
-                    type="button"
-                    className={`records-tab-btn ${
-                      adminTab === "feed" ? "active" : ""
-                    }`}
-                    onClick={() => setAdminTab("feed")}
-                  >
-                    Bookings &amp; Activity ({adminSnapshot.activities.length})
-                  </button>
-                  <button
-                    type="button"
-                    className={`records-tab-btn ${
-                      adminTab === "users" ? "active" : ""
-                    }`}
-                    onClick={() => setAdminTab("users")}
-                  >
-                    Registered Users ({adminSnapshot.users.length})
-                  </button>
-                </div>
-
-                {adminTab === "feed" ? (
-                  adminSnapshot.activities.length === 0 ? (
-                    <p className="empty-state">
-                      No user registrations or bookings logged yet.
-                    </p>
-                  ) : (
-                    <div className="my-tickets-list">
-                      {adminSnapshot.activities.map((act) => (
-                        <div key={act.id} className="my-ticket-row">
-                          <div className="my-ticket-main">
-                            <strong>{act.title}</strong>
-                            <span>
-                              User: <strong>{act.userName}</strong> (@
-                              {act.userId}) • Mobile: {act.mobile} • Email:{" "}
-                              {act.email}
-                            </span>
-                            <span>{act.details}</span>
-                          </div>
-                          <div className="my-ticket-right">
-                            <span className="status-badge status-upcoming">
-                              {act.type}
-                            </span>
-                            <small>{act.timestamp}</small>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )
-                ) : (
-                  <div className="my-tickets-list">
-                    {adminSnapshot.users.map((u) => (
-                      <div key={u.userId} className="my-ticket-row">
-                        <div className="my-ticket-main">
-                          <strong>
-                            {u.fullName} (@{u.userId})
-                          </strong>
-                          <span>
-                            Mobile: +91-{u.mobile} • Email: {u.email}
-                          </span>
-                          <span>DOB: {u.dob}</span>
-                        </div>
-                        <div className="my-ticket-right">
-                          <span className="status-badge status-completed">
-                            ACTIVE
-                          </span>
-                          <small>{u.registeredAt}</small>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
                 )}
               </div>
             )}
@@ -2126,29 +2034,13 @@ export default function Dashboard({
                         <span>₹{latestFoodBill.grandTotal}</span>
                       </div>
                     </div>
-                    <div className="receipt-dispatch">
-                      Sent via WhatsApp, SMS (+91-{currentUser.mobile}) &amp;
-                      Email ({currentUser.email})
-                    </div>
-                    <div
-                      className="modal-actions-row"
-                      style={{ marginTop: "10px" }}
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      onClick={() => setActiveModal(null)}
                     >
-                      <button
-                        type="button"
-                        className="btn-secondary"
-                        onClick={() => downloadFoodPdf(latestFoodBill)}
-                      >
-                        Download Food PDF
-                      </button>
-                      <button
-                        type="button"
-                        className="btn-primary"
-                        onClick={() => setActiveModal(null)}
-                      >
-                        Done
-                      </button>
-                    </div>
+                      Done
+                    </button>
                   </div>
                 ) : !verifiedFoodTicket ? (
                   <>
@@ -2290,7 +2182,7 @@ export default function Dashboard({
                         </div>
 
                         <button type="submit" className="btn-primary">
-                          Pay ₹{foodGrandTotal} &amp; Generate Food Bill
+                          Pay ₹{foodGrandTotal} & Generate Food Bill
                         </button>
                       </>
                     )}
@@ -2352,7 +2244,7 @@ export default function Dashboard({
                       <strong>{latestCabReceipt.vehicleClass}</strong>
                     </div>
                     <div>
-                      <span className="meta-label">Date &amp; Time</span>
+                      <span className="meta-label">Date & Time</span>
                       <strong>
                         {latestCabReceipt.tripDate} at {latestCabReceipt.tripTime}
                       </strong>
@@ -2391,23 +2283,16 @@ export default function Dashboard({
                     </div>
                   </div>
 
-                  {currentUser && (
-                    <div className="receipt-dispatch">
-                      Sent via WhatsApp, SMS (+91-{currentUser.mobile}) &amp;
-                      Email ({currentUser.email})
-                    </div>
-                  )}
-
-                  <div
-                    className="modal-actions-row"
-                    style={{ marginTop: "10px" }}
-                  >
+                  <div className="modal-actions-row">
                     <button
                       type="button"
                       className="btn-secondary"
-                      onClick={() => downloadCabPdf(latestCabReceipt)}
+                      onClick={() => {
+                        setCabModalTicket(null);
+                        openModal("records");
+                      }}
                     >
-                      Download Cab PDF
+                      View in Cab Records
                     </button>
                     <button
                       type="button"
@@ -2438,24 +2323,25 @@ export default function Dashboard({
 
                   <label>
                     Pickup Location
-                    <div className="otp-verify-row">
-                      <input
-                        type="text"
-                        placeholder="Enter pickup address or use current location"
-                        value={cabPickup}
-                        onChange={(e) => setCabPickup(e.target.value)}
-                        required
-                      />
-                      <button
-                        type="button"
-                        className="btn-secondary"
-                        onClick={handleUseCurrentLocation}
-                        disabled={locatingGps}
-                      >
-                        {locatingGps ? "Locating..." : "Use Current Location"}
-                      </button>
-                    </div>
+                    <input
+                      type="text"
+                      placeholder="Enter pickup address / landmark"
+                      value={cabPickup}
+                      onChange={(e) => setCabPickup(e.target.value)}
+                      required
+                    />
                   </label>
+
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={handleUseCurrentLocation}
+                    disabled={locatingCab}
+                  >
+                    {locatingCab
+                      ? "Fetching Current Location..."
+                      : "Use Current Location"}
+                  </button>
 
                   <div className="form-row-2">
                     <label>
@@ -2480,7 +2366,7 @@ export default function Dashboard({
 
                   <div>
                     <h4 style={{ marginBottom: "8px", fontSize: "0.92rem" }}>
-                      Select Vehicle Type &amp; Class
+                      Select Vehicle Type & Class
                     </h4>
                     <div className="cab-options-list">
                       {CAB_OPTIONS.map((cab) => (
@@ -2569,7 +2455,7 @@ export default function Dashboard({
                   </div>
 
                   <button type="submit" className="btn-primary">
-                    Pay ₹{cabGrandTotal} &amp; Confirm Cab
+                    Pay ₹{cabGrandTotal} & Confirm Cab
                   </button>
                 </form>
               )}
@@ -2585,7 +2471,7 @@ export default function Dashboard({
         >
           <div className="modal-box" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <h2>Cancel Booking &amp; Refund Policy</h2>
+              <h2>Cancel Booking & Refund Policy</h2>
               <button
                 className="close-btn"
                 onClick={() => setCancelModalTicket(null)}

@@ -1303,7 +1303,8 @@ textarea:focus {
     padding-bottom: 124px;
   }
 }
-  .modal-overlay-top {
+
+.modal-overlay-top {
   z-index: 55;
 }
 
@@ -1311,6 +1312,7 @@ textarea:focus {
   padding: 5px 10px;
   font-size: 0.76rem;
 }
+
 .ticket-row-actions {
   display: flex;
   gap: 6px;
