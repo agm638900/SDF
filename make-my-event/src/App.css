@@ -46,8 +46,8 @@ h4,
   border: none;
   border-radius: 8px;
   padding: 11px 16px;
-  font-size: 0.94rem;
-  font-weight: 600;
+  font-size: 0.95rem;
+  font-weight: 700;
   cursor: pointer;
   transition: transform 0.12s ease, box-shadow 0.15s ease, opacity 0.15s ease;
 }
@@ -68,7 +68,7 @@ h4,
   border: 1px solid #475569;
   border-radius: 8px;
   padding: 10px 14px;
-  font-size: 0.9rem;
+  font-size: 0.88rem;
   font-weight: 600;
   cursor: pointer;
   transition: border-color 0.15s ease, background 0.15s ease;
@@ -85,7 +85,7 @@ h4,
   border: 1.5px solid #f97316;
   border-radius: 8px;
   padding: 10px 16px;
-  font-size: 0.92rem;
+  font-size: 0.9rem;
   font-weight: 600;
   cursor: pointer;
   transition: background 0.15s ease, color 0.15s ease;
@@ -230,27 +230,27 @@ h4,
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 20px;
+  padding: 20px 14px;
 }
 
 .auth-hero-container {
   width: 100%;
-  max-width: 1080px;
+  max-width: 1060px;
   display: grid;
   grid-template-columns: 1.15fr 0.85fr;
-  gap: 24px;
+  gap: 22px;
   align-items: center;
 }
 
 .auth-intro-panel {
-  background: rgba(15, 23, 42, 0.78);
+  background: rgba(15, 23, 42, 0.72);
   backdrop-filter: blur(8px);
-  border: 1px solid rgba(148, 163, 184, 0.25);
-  border-radius: 16px;
-  padding: 24px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 18px;
+  padding: 22px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
 
 .intro-top-row {
@@ -261,19 +261,18 @@ h4,
 }
 
 .intro-pill {
-  background: rgba(249, 115, 22, 0.2);
-  border: 1px solid #f97316;
+  background: rgba(124, 45, 18, 0.65);
+  border: 1px solid #ea580c;
   color: #fdba74;
-  font-size: 0.74rem;
+  font-size: 0.76rem;
   font-weight: 700;
-  letter-spacing: 0.06em;
-  padding: 4px 10px;
+  padding: 5px 12px;
   border-radius: 999px;
 }
 
 .intro-toggle-btn,
 .intro-show-btn {
-  background: rgba(30, 41, 59, 0.9);
+  background: rgba(15, 23, 42, 0.85);
   color: #e2e8f0;
   border: 1px solid #475569;
   border-radius: 8px;
@@ -283,51 +282,71 @@ h4,
 }
 
 .auth-intro-panel h1 {
-  font-size: 2rem;
+  font-size: 2.15rem;
   margin: 0;
+  text-align: center;
 }
 
 .intro-lead {
-  color: #cbd5e1;
+  color: #e2e8f0;
   font-size: 0.96rem;
   line-height: 1.5;
   margin: 0;
+  text-align: center;
 }
 
-.intro-highlights {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 12px;
-}
-
-.intro-highlight-card {
-  background: rgba(15, 23, 42, 0.88);
-  border: 1px solid #334155;
-  border-radius: 10px;
-  padding: 12px;
+.intro-summary-box {
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 14px;
+  padding: 14px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 10px;
 }
 
-.intro-highlight-card strong {
-  color: #f97316;
-  font-size: 0.88rem;
-}
-
-.intro-highlight-card span {
+.intro-summary-box p {
   color: #cbd5e1;
-  font-size: 0.78rem;
-  line-height: 1.35;
+  font-size: 0.88rem;
+  line-height: 1.5;
+  margin: 0;
+  text-align: center;
+}
+
+.intro-feature-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.intro-feature-item {
+  background: rgba(30, 41, 59, 0.82);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-left: 3.5px solid #f97316;
+  border-radius: 10px;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.intro-feature-item strong {
+  color: #ffffff;
+  font-size: 0.92rem;
+}
+
+.intro-feature-item span {
+  color: #94a3b8;
+  font-size: 0.8rem;
 }
 
 .auth-card {
   width: 100%;
-  background: rgba(15, 23, 42, 0.92);
+  background: rgba(15, 23, 42, 0.84);
   backdrop-filter: blur(10px);
-  border: 1px solid rgba(148, 163, 184, 0.28);
-  border-radius: 16px;
-  padding: 24px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 18px;
+  padding: 22px 18px;
   box-shadow: 0 20px 45px rgba(0, 0, 0, 0.55);
 }
 
@@ -337,32 +356,23 @@ h4,
   margin: 0 auto;
 }
 
-.auth-brand {
+.auth-brand-top {
+  display: flex;
+  justify-content: flex-end;
+  min-height: 8px;
+}
+
+.login-card-title {
   text-align: center;
-  margin-bottom: 16px;
-}
-
-.auth-brand h2 {
-  font-size: 1.5rem;
-  margin-bottom: 4px;
-}
-
-.auth-brand p {
-  color: #94a3b8;
-  font-size: 0.86rem;
-  margin: 0;
+  font-size: 1.35rem;
+  margin-bottom: 6px;
 }
 
 .auth-form,
 .auth-subform {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-}
-
-.auth-form h3 {
-  font-size: 1.12rem;
-  margin-bottom: 4px;
+  gap: 11px;
 }
 
 .auth-form input,
@@ -371,12 +381,12 @@ h4,
 .auth-subform select,
 .auth-subform textarea {
   width: 100%;
-  background: #1e293b;
+  background: rgba(30, 41, 59, 0.85);
   color: #f8fafc;
-  border: 1px solid #334155;
+  border: 1px solid #475569;
   border-radius: 8px;
   padding: 10px 12px;
-  font-size: 0.9rem;
+  font-size: 0.92rem;
 }
 
 .auth-form input:focus,
@@ -391,37 +401,40 @@ h4,
 .field-label {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  font-size: 0.84rem;
-  color: #cbd5e1;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: #e2e8f0;
 }
 
-.auth-links {
-  display: flex;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 6px;
+.auth-action-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
   margin-top: 2px;
 }
 
-.divider {
-  display: flex;
-  align-items: center;
-  text-align: center;
-  color: #94a3b8;
-  font-size: 0.78rem;
-  margin: 4px 0;
+.auth-tile-btn {
+  background: rgba(30, 41, 59, 0.88);
+  color: #f8fafc;
+  border: 1px solid #475569;
+  border-radius: 8px;
+  padding: 10px 8px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
 }
 
-.divider::before,
-.divider::after {
-  content: "";
-  flex: 1;
-  border-bottom: 1px solid #334155;
+.auth-tile-btn:hover {
+  border-color: #f97316;
+  background: rgba(51, 65, 85, 0.9);
 }
 
-.divider span {
-  padding: 0 10px;
+.auth-tile-accent {
+  border-color: #f97316;
+  color: #fdba74;
 }
 
 .demo-hint {
@@ -429,6 +442,7 @@ h4,
   font-size: 0.8rem;
   color: #94a3b8;
   margin: 4px 0 0;
+  line-height: 1.4;
 }
 
 .pwd-rules {
@@ -707,7 +721,6 @@ h4,
 }
 
 .category-card-overlay {
-  position: inset;
   width: 100%;
   height: 100%;
   background: linear-gradient(180deg, rgba(15, 23, 42, 0.25) 0%, rgba(15, 23, 42, 0.92) 100%);
@@ -1518,8 +1531,8 @@ h4,
     gap: 16px;
   }
 
-  .intro-highlights {
-    grid-template-columns: 1fr;
+  .auth-intro-panel h1 {
+    font-size: 1.85rem;
   }
 
   .category-photo-grid {

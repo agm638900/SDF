@@ -303,58 +303,71 @@ export default function AuthPage({
     <div
       className="auth-hero-page"
       style={{
-        backgroundImage: `linear-gradient(115deg, rgba(10, 15, 30, 0.90) 0%, rgba(15, 23, 42, 0.78) 55%, rgba(15, 23, 42, 0.92) 100%), url(${LOGIN_BG_IMAGE})`
+        backgroundImage: `linear-gradient(120deg, rgba(10, 14, 26, 0.88) 0%, rgba(15, 23, 42, 0.80) 55%, rgba(10, 14, 26, 0.92) 100%), url(${LOGIN_BG_IMAGE})`
       }}
     >
       <div className="auth-hero-container">
         {showIntro && (
           <section className="auth-intro-panel">
             <div className="intro-top-row">
-              <span className="intro-pill">INDIA'S LIVE EVENT PORTAL</span>
+              <span className="intro-pill">INDIA'S EVENT BOOKING PLATFORM</span>
               <button
                 type="button"
                 className="intro-toggle-btn"
                 onClick={() => setShowIntro(false)}
               >
-                Hide Intro ✕
+                Hide Intro
               </button>
             </div>
+
             <h1>Make My Event</h1>
             <p className="intro-lead">
-              Your one-stop platform to discover and book concerts, stand-up
-              comedy, theatre, tech summits, college fests, and weekend
-              meetups across India.
+              Discover unforgettable live experiences across India — from packed
+              stadium concerts and stand-up comedy to college fests, tech
+              summits, theatre, and weekend travel meetups.
             </p>
-            <div className="intro-highlights">
-              <div className="intro-highlight-card">
-                <strong>Pan-India Cities</strong>
-                <span>Filter live events across major & regional cities</span>
-              </div>
-              <div className="intro-highlight-card">
-                <strong>Instant E-Tickets</strong>
-                <span>Book up to 6 members with QR code entry passes</span>
-              </div>
-              <div className="intro-highlight-card">
-                <strong>Wallet, Cabs & Food</strong>
-                <span>Integrated wallet refunds, venue cabs & pre-ordered snacks</span>
+
+            <div className="intro-summary-box">
+              <p>
+                Whether you want to book front-row tickets in your city,
+                pre-order snacks at the venue, grab exclusive early-bird offers,
+                or host your own event for attendees, <strong>Make My Event</strong>{" "}
+                brings everything together in one fast, seamless dashboard.
+              </p>
+
+              <div className="intro-feature-stack">
+                <div className="intro-feature-item">
+                  <strong>135+ Indian Cities</strong>
+                  <span>Browse categories tailored to your city</span>
+                </div>
+                <div className="intro-feature-item">
+                  <strong>6 Curated Categories</strong>
+                  <span>Music, Comedy, Theatre, Tech, Fests & Outdoors</span>
+                </div>
+                <div className="intro-feature-item">
+                  <strong>Instant Tickets & Food</strong>
+                  <span>Book passes, venue cabs & pre-order food combos</span>
+                </div>
+                <div className="intro-feature-item">
+                  <strong>Create Your Own Event</strong>
+                  <span>Publish events directly from your account</span>
+                </div>
               </div>
             </div>
           </section>
         )}
 
         <div className={`auth-card ${!showIntro ? "auth-card-centered" : ""}`}>
-          <div className="auth-brand">
+          <div className="auth-brand-top">
             {!showIntro && (
               <button
                 type="button"
                 className="intro-show-btn"
                 onClick={() => setShowIntro(true)}
               >
-                Show Platform Intro
+                Show Intro
               </button>
             )}
-            <h2>Make My Event</h2>
-            <p>Book Concerts, Comedy, Sports, Workshops & Festivals</p>
           </div>
 
           {error && <div className="alert error">{error}</div>}
@@ -376,69 +389,75 @@ export default function AuthPage({
 
           {view === "login" && (
             <form onSubmit={handleLoginSubmit} className="auth-form">
-              <h3>Login to Your Account</h3>
-              <input
-                type="text"
-                placeholder="User ID"
-                value={loginUserId}
-                onChange={(e) => setLoginUserId(e.target.value)}
-                required
-              />
-              <input
-                type="password"
-                placeholder="Password"
-                value={loginPassword}
-                onChange={(e) => setLoginPassword(e.target.value)}
-                required
-              />
+              <h2 className="login-card-title">Login to Continue</h2>
+
+              <label className="field-label">
+                User ID
+                <input
+                  type="text"
+                  placeholder="Enter User ID"
+                  value={loginUserId}
+                  onChange={(e) => setLoginUserId(e.target.value)}
+                  required
+                />
+              </label>
+
+              <label className="field-label">
+                Password
+                <input
+                  type="password"
+                  placeholder="Enter Password"
+                  value={loginPassword}
+                  onChange={(e) => setLoginPassword(e.target.value)}
+                  required
+                />
+              </label>
+
               <button type="submit" className="btn-primary">
                 Login
               </button>
 
-              <div className="auth-links">
+              <div className="auth-action-grid">
                 <button
                   type="button"
-                  className="link-btn"
+                  className="auth-tile-btn"
                   onClick={() => switchView("register")}
                 >
                   New User
                 </button>
                 <button
                   type="button"
-                  className="link-btn"
+                  className="auth-tile-btn"
                   onClick={() => switchView("forgotPassword")}
                 >
                   Forgot Password
                 </button>
                 <button
                   type="button"
-                  className="link-btn"
+                  className="auth-tile-btn"
                   onClick={() => switchView("forgotUsername")}
                 >
                   Forgot Username
                 </button>
+                <button
+                  type="button"
+                  className="auth-tile-btn auth-tile-accent"
+                  onClick={onViewEventsAsGuest}
+                >
+                  View Events
+                </button>
               </div>
 
-              <div className="divider">
-                <span>OR</span>
-              </div>
-
-              <button
-                type="button"
-                className="btn-outline"
-                onClick={onViewEventsAsGuest}
-              >
-                View Events
-              </button>
               <p className="demo-hint">
-                Demo Account: <strong>demo</strong> / <strong>Demo@123</strong>
+                Demo Login — User ID: <strong>demo</strong> | Password:{" "}
+                <strong>Demo@123</strong>
               </p>
             </form>
           )}
 
           {view === "register" && (
             <form onSubmit={handleRegisterSubmit} className="auth-form">
-              <h3>New User Registration</h3>
+              <h2 className="login-card-title">New User Registration</h2>
               <input
                 type="text"
                 placeholder="Full Name"
@@ -449,7 +468,6 @@ export default function AuthPage({
                 required
               />
 
-              {/* Mobile Number + Mandatory OTP Verification */}
               <div className="otp-verify-group">
                 <div className="otp-row">
                   <input
@@ -495,7 +513,6 @@ export default function AuthPage({
                 )}
               </div>
 
-              {/* Email Address + Mandatory OTP Verification */}
               <div className="otp-verify-group">
                 <div className="otp-row">
                   <input
@@ -618,7 +635,7 @@ export default function AuthPage({
 
           {view === "forgotPassword" && (
             <div className="auth-form">
-              <h3>Reset Password</h3>
+              <h2 className="login-card-title">Reset Password</h2>
               <div className="otp-row">
                 <input
                   type="text"
@@ -691,7 +708,7 @@ export default function AuthPage({
 
           {view === "forgotUsername" && (
             <div className="auth-form">
-              <h3>Recover Username</h3>
+              <h2 className="login-card-title">Recover Username</h2>
               <div className="otp-row">
                 <input
                   type="text"
