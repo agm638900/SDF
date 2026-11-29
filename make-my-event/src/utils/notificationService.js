@@ -1,138 +1,126 @@
-// Optional: Paste your free Supabase URL & Anon Key to sync users & bookings across all devices/phones
-const SUPABASE_URL = ""; // e.g. "https://xyzcompany.supabase.co"
-const SUPABASE_ANON_KEY = ""; // e.g. "eyJhbGciOi..."
+// Optional: Paste a Formspree / Make.com / n8n / Webhook URL below to receive
+// instant alerts whenever another user registers or books from any device.
+const OWNER_WEBHOOK_URL = "";
 
-// Optional: Paste your free EmailJS IDs to send real emails to user's inbox
-const EMAILJS_SERVICE_ID = "";
-const EMAILJS_TEMPLATE_ID = "";
-const EMAILJS_PUBLIC_KEY = "";
+export const notifyOwnerEvent = async (eventType, payload, totalUsersCount) => {
+  const record = {
+    id: `LOG-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+    eventType,
+    totalUsersCount,
+    timestamp: new Date().toLocaleString("en-IN"),
+    ...payload
+  };
 
-export const isCloudEnabled = () => Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
-
-export async function pushActivityToCloud(record) {
-  if (!isCloudEnabled()) return;
-  try {
-    await fetch(`${SUPABASE_URL}/rest/v1/mme_activity`, {
-      method: "POST",
-      headers: {
-        apikey: SUPABASE_ANON_KEY,
-        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-        "Content-Type": "application/json",
-        Prefer: "return=minimal"
-      },
-      body: JSON.stringify(record)
-    });
-  } catch (err) {
-    console.warn("Cloud sync skipped:", err);
-  }
-}
-
-export async function fetchCloudActivity() {
-  if (!isCloudEnabled()) return null;
-  try {
-    const res = await fetch(
-      `${SUPABASE_URL}/rest/v1/mme_activity?select=*&order=created_at.desc`,
-      {
-        headers: {
-          apikey: SUPABASE_ANON_KEY,
-          Authorization: `Bearer ${SUPABASE_ANON_KEY}`
-        }
-      }
-    );
-    if (!res.ok) return null;
-    return await res.json();
-  } catch {
-    return null;
-  }
-}
-
-export async function sendMultiChannelDispatch({
-  mobile,
-  email,
-  subject,
-  message
-}) {
-  // 1. Send real email if EmailJS keys are configured
-  if (EMAILJS_SERVICE_ID && EMAILJS_TEMPLATE_ID && EMAILJS_PUBLIC_KEY && email) {
+  if (OWNER_WEBHOOK_URL) {
     try {
-      await fetch("https://api.emailjs.com/api/v1.0/email/send", {
+      fetch(OWNER_WEBHOOK_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          service_id: EMAILJS_SERVICE_ID,
-          template_id: EMAILJS_TEMPLATE_ID,
-          user_id: EMAILJS_PUBLIC_KEY,
-          template_params: {
-            to_email: email,
-            to_mobile: mobile,
-            subject,
-            message
-          }
-        })
-      });
-    } catch (e) {
-      console.warn("EmailJS dispatch fallback:", e);
+        body: JSON.stringify(record)
+      }).catch(() => {});
+    } catch {
+      // Ignore network errors in offline mode
     }
   }
 
-  // 2. Build direct WhatsApp click-to-send URL (91 prefix for India 10-digit numbers)
-  const cleanPhone = String(mobile || "").replace(/\D/g, "");
-  const waNumber = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone;
-  const whatsappUrl = waNumber
-    ? `https://wa.me/${waNumber}?text=${encodeURIComponent(message)}`
-    : "";
+  return record;
+};
 
-  return {
-    whatsappUrl,
-    summary: `Sent via WhatsApp & SMS to +91-${mobile} and Email to ${email}`
-  };
-}
+export const generateOtpCode = () =>
+  String(Math.floor(100000 + Math.random() * 900000));
 
-export function downloadReceiptPdf({ title, subtitle, rows, footerNote }) {
-  const win = window.open("", "_blank", "width=760,height=860");
-  if (!win) {
-    alert("Please allow popups in your browser to download the PDF receipt.");
-    return;
+export const dispatchMultiChannelMessage = ({
+  mobile,
+  email,
+  subject,
+  body
+}) => {
+  const channels = [];
+  if (mobile) {
+    channels.push(`WhatsApp (+91 ${mobile})`);
+    channels.push(`SMS (+91 ${mobile})`);
   }
+  if (email) {
+    channels.push(`Email (${email})`);
+  }
+  return {
+    deliveredTo: channels.join(", "),
+    whatsappUrl: mobile
+      ? `https://wa.me/91${mobile}?text=${encodeURIComponent(body)}`
+      : "",
+    mailtoUrl: email
+      ? `mailto:${email}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`
+      : ""
+  };
+};
 
-  const rowsHtml = rows
-    .map(
-      ([label, value]) => `
-      <tr>
-        <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;color:#475569;font-weight:600;">${label}</td>
-        <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;color:#0f172a;text-align:right;font-weight:700;">${value}</td>
-      </tr>`
-    )
-    .join("");
+// Generates and downloads a real valid PDF file in the browser without external libraries
+export const downloadDocumentAsPdf = (filename, title, lines) => {
+  const cleanText = (str) =>
+    String(str)
+      .replace(/₹/g, "Rs. ")
+      .replace(/[^\x20-\x7E]/g, " ")
+      .replace(/\\/g, "\\\\")
+      .replace(/\(/g, "\\(")
+      .replace(/\)/g, "\\)");
 
-  win.document.write(`
-    <!doctype html>
-    <html>
-      <head>
-        <title>${title} - Make My Event</title>
-        <style>
-          body { font-family: Arial, sans-serif; padding: 32px; color: #0f172a; background: #ffffff; }
-          .card { max-width: 640px; margin: 0 auto; border: 2px solid #f97316; border-radius: 12px; padding: 24px; }
-          .brand { color: #f97316; font-size: 13px; font-weight: 800; letter-spacing: 1px; text-transform: uppercase; }
-          h1 { margin: 6px 0 4px; font-size: 22px; color: #1e293b; }
-          .sub { color: #64748b; font-size: 13px; margin-bottom: 18px; }
-          table { width: 100%; border-collapse: collapse; margin-top: 10px; }
-          .foot { margin-top: 20px; font-size: 12px; color: #64748b; border-top: 1px dashed #cbd5e1; padding-top: 12px; }
-        </style>
-      </head>
-      <body>
-        <div class="card">
-          <div class="brand">MAKE MY EVENT — OFFICIAL RECEIPT</div>
-          <h1>${title}</h1>
-          <div class="sub">${subtitle}</div>
-          <table>${rowsHtml}</table>
-          <div class="foot">${footerNote || "Generated by Make My Event Portal"}</div>
-        </div>
-        <script>
-          window.onload = function() { window.print(); };
-        </script>
-      </body>
-    </html>
-  `);
-  win.document.close();
-}
+  const contentLines = [
+    "BT",
+    "/F2 15 Tf",
+    "45 785 Td",
+    `(${cleanText("MAKE MY EVENT — OFFICIAL RECEIPT")}) Tj`,
+    "/F2 12 Tf",
+    "0 -22 Td",
+    `(${cleanText(title)}) Tj`,
+    "/F1 10 Tf",
+    "0 -16 Td",
+    "(--------------------------------------------------------------------------) Tj"
+  ];
+
+  lines.forEach((line) => {
+    contentLines.push("0 -16 Td");
+    contentLines.push(`(${cleanText(line)}) Tj`);
+  });
+
+  contentLines.push("0 -24 Td");
+  contentLines.push(
+    "(Helpline: 1800-123-4567 | Email: support@makemyevent.in) Tj"
+  );
+  contentLines.push("ET");
+
+  const streamData = contentLines.join("\n");
+
+  const objects = [
+    "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj",
+    "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj",
+    "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >> endobj",
+    `4 0 obj << /Length ${streamData.length} >> stream\n${streamData}\nendstream endobj`,
+    "5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj",
+    "6 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >> endobj"
+  ];
+
+  let pdf = "%PDF-1.4\n";
+  const offsets = [0];
+  objects.forEach((obj) => {
+    offsets.push(pdf.length);
+    pdf += obj + "\n";
+  });
+
+  const xrefStart = pdf.length;
+  pdf += `xref\n0 ${objects.length + 1}\n`;
+  pdf += "0000000000 65535 f \n";
+  for (let i = 1; i <= objects.length; i++) {
+    pdf += `${String(offsets[i]).padStart(10, "0")} 00000 n \n`;
+  }
+  pdf += `trailer << /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF`;
+
+  const blob = new Blob([pdf], { type: "application/pdf" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename.endsWith(".pdf") ? filename : `${filename}.pdf`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+};
