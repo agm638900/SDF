@@ -1,3 +1,4 @@
+import { supabase } from "./supabaseClient";
 import { useEffect, useState } from "react";
 import AuthPage from "./components/AuthPage";
 import Dashboard from "./components/Dashboard";
@@ -244,15 +245,79 @@ export default function App() {
     localStorage.setItem("mme_activity_log_v1", JSON.stringify(activityLog));
   }, [activityLog]);
 
-  const recordActivity = (entry) => {
-    setActivityLog((prev) => [
-      {
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        timestamp: new Date().toLocaleString("en-IN"),
-        ...entry
-      },
-      ...prev
-    ]);
+  useEffect(() => {
+    if (!supabase) return;
+
+    const fetchCloudData = async () => {
+      const { data: cloudUsers } = await supabase
+        .from("mme_users")
+        .select("*")
+        .order("created_at", { ascending: true });
+
+      if (cloudUsers && cloudUsers.length > 0) {
+        const mapped = cloudUsers.map((u) => ({
+          fullName: u.full_name,
+          mobile: u.mobile,
+          email: u.email,
+          dob: u.dob || "",
+          userId: u.user_id,
+          password: u.password
+        }));
+        setUsers((prev) => {
+          const map = new Map(prev.map((u) => [u.userId, u]));
+          mapped.forEach((u) => map.set(u.userId, u));
+          return Array.from(map.values());
+        });
+      }
+
+      const { data: cloudLogs } = await supabase
+        .from("mme_activity_log")
+        .select("*")
+        .order("created_at", { ascending: false });
+
+      if (cloudLogs && cloudLogs.length > 0) {
+        setActivityLog(
+          cloudLogs.map((row) => ({
+            id: row.id,
+            type: row.type,
+            userId: row.user_id,
+            fullName: row.full_name,
+            mobile: row.mobile,
+            email: row.email,
+            summary: row.summary,
+            amount: Number(row.amount || 0),
+            timestamp: row.timestamp,
+            ...(row.details || {})
+          }))
+        );
+      }
+    };
+
+    fetchCloudData();
+  }, []);
+
+  const recordActivity = async (entry) => {
+    const newEntry = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      timestamp: new Date().toLocaleString("en-IN"),
+      ...entry
+    };
+    setActivityLog((prev) => [newEntry, ...prev]);
+
+    if (supabase) {
+      await supabase.from("mme_activity_log").insert({
+        id: newEntry.id,
+        type: newEntry.type,
+        user_id: newEntry.userId || null,
+        full_name: newEntry.fullName || null,
+        mobile: newEntry.mobile || null,
+        email: newEntry.email || null,
+        summary: newEntry.summary,
+        amount: newEntry.amount || 0,
+        timestamp: newEntry.timestamp,
+        details: newEntry
+      });
+    }
   };
 
   const events = [...customEvents, ...INITIAL_EVENTS];
@@ -296,9 +361,21 @@ export default function App() {
     });
   };
 
-  const handleRegisterUser = (newUser) => {
+  const handleRegisterUser = async (newUser) => {
     const nextCount = users.length + 1;
     setUsers((prev) => [...prev, newUser]);
+
+    if (supabase) {
+      await supabase.from("mme_users").upsert({
+        user_id: newUser.userId,
+        full_name: newUser.fullName,
+        mobile: newUser.mobile,
+        email: newUser.email,
+        dob: newUser.dob,
+        password: newUser.password
+      });
+    }
+
     recordActivity({
       type: "USER_REGISTERED",
       userId: newUser.userId,
@@ -310,12 +387,19 @@ export default function App() {
     });
   };
 
-  const handleResetPassword = (userId, newPassword) => {
+  const handleResetPassword = async (userId, newPassword) => {
     setUsers((prev) =>
       prev.map((u) =>
         u.userId === userId ? { ...u, password: newPassword } : u
       )
     );
+
+    if (supabase) {
+      await supabase
+        .from("mme_users")
+        .update({ password: newPassword })
+        .eq("user_id", userId);
+    }
   };
 
   const handleLoginSuccess = (user) => {
@@ -328,12 +412,25 @@ export default function App() {
     setIsGuest(false);
   };
 
-  const handleUpdateProfile = (updatedFields) => {
+  const handleUpdateProfile = async (updatedFields) => {
+    if (!currentUser) return;
     setUsers((prev) =>
       prev.map((u) =>
         u.userId === currentUser.userId ? { ...u, ...updatedFields } : u
       )
     );
+
+    if (supabase) {
+      await supabase
+        .from("mme_users")
+        .update({
+          full_name: updatedFields.fullName ?? currentUser.fullName,
+          mobile: updatedFields.mobile ?? currentUser.mobile,
+          email: updatedFields.email ?? currentUser.email,
+          dob: updatedFields.dob ?? currentUser.dob
+        })
+        .eq("user_id", currentUser.userId);
+    }
   };
 
   const handleDepositWallet = (amount, gateway, ref) => {
@@ -368,10 +465,15 @@ export default function App() {
       mobile: currentUser.mobile,
       email: currentUser.email,
       ticketNumber: ticket.ticketNumber,
+      bookingId: ticket.bookingId,
       eventTitle: ticket.eventTitle,
+      venue: `${ticket.venue}, ${ticket.city}`,
+      dateTime: `${ticket.date} at ${ticket.time}`,
+      seats: (ticket.seatNumbers || []).join(", "),
+      paymentMethod: ticket.paymentMethod,
       amount: ticket.grandTotal,
       attendees: attendeePhones,
-      summary: `Ticket ${ticket.ticketNumber} booked for "${ticket.eventTitle}" by ${currentUser.fullName} (Mobile: ${currentUser.mobile}). Attendees: ${attendeePhones}. Total: ₹${ticket.grandTotal}.`
+      summary: `Ticket ${ticket.ticketNumber} booked for "${ticket.eventTitle}" by ${currentUser.fullName} (@${currentUser.userId}, Mobile: ${currentUser.mobile}, Email: ${currentUser.email}). Attendees: ${attendeePhones}. Seats: ${(ticket.seatNumbers || []).join(", ")}. Total: ₹${ticket.grandTotal} (${ticket.paymentMethod}).`
     });
   };
 
@@ -416,8 +518,13 @@ export default function App() {
       tripId: tripRecord.tripId,
       vehicleType: tripRecord.vehicleType,
       vehicleClass: tripRecord.vehicleClass,
+      pickupLocation: tripRecord.pickupLocation,
+      dropLocation: tripRecord.dropLocation,
+      tripDate: tripRecord.tripDate,
+      tripTime: tripRecord.tripTime,
+      paymentMethod: tripRecord.paymentMethod,
       amount: tripRecord.totalFare,
-      summary: `Cab ${tripRecord.tripId} (${tripRecord.vehicleType} - ${tripRecord.vehicleClass}) booked by ${currentUser.fullName} (Mobile: ${currentUser.mobile}) from ${tripRecord.pickupLocation} to ${tripRecord.dropLocation} on ${tripRecord.tripDate} at ${tripRecord.tripTime}. Total: ₹${tripRecord.totalFare}.`
+      summary: `Cab ${tripRecord.tripId} (${tripRecord.vehicleType} - ${tripRecord.vehicleClass}) booked by ${currentUser.fullName} (@${currentUser.userId}, Mobile: ${currentUser.mobile}, Email: ${currentUser.email}) from ${tripRecord.pickupLocation} to ${tripRecord.dropLocation} on ${tripRecord.tripDate} at ${tripRecord.tripTime}. Total: ₹${tripRecord.totalFare} (${tripRecord.paymentMethod}).`
     });
   };
 
@@ -456,6 +563,9 @@ export default function App() {
         `Venue Food Order (${order.billId})`
       );
     }
+    const orderedItems = (order.items || [])
+      .map((i) => `${i.name} x${i.qty} (₹${i.lineTotal})`)
+      .join(", ");
     recordActivity({
       type: "FOOD_ORDERED",
       userId: currentUser.userId,
@@ -464,8 +574,11 @@ export default function App() {
       email: currentUser.email,
       billId: order.billId,
       ticketNumber: order.ticketNumber,
+      eventTitle: order.eventTitle,
+      items: orderedItems,
+      paymentMethod: order.paymentMethod,
       amount: order.grandTotal,
-      summary: `Food bill ${order.billId} (Ticket ${order.ticketNumber}) ordered by ${currentUser.fullName} (Mobile: ${currentUser.mobile}) for "${order.eventTitle}". Total: ₹${order.grandTotal}.`
+      summary: `Food bill ${order.billId} (Ticket ${order.ticketNumber}) ordered by ${currentUser.fullName} (@${currentUser.userId}, Mobile: ${currentUser.mobile}, Email: ${currentUser.email}) for "${order.eventTitle}". Items: ${orderedItems || "N/A"}. Total: ₹${order.grandTotal} (${order.paymentMethod}).`
     });
   };
 
@@ -473,9 +586,14 @@ export default function App() {
     setCustomEvents((prev) => [event, ...prev]);
   };
 
-  const handleDeleteAccount = () => {
+  const handleDeleteAccount = async () => {
     if (!currentUser) return;
     const targetId = currentUser.userId;
+
+    if (supabase) {
+      await supabase.from("mme_users").delete().eq("user_id", targetId);
+    }
+
     setUsers((prev) => prev.filter((u) => u.userId !== targetId));
     setTicketsByUser((prev) => {
       const next = { ...prev };
