@@ -1396,3 +1396,21 @@ textarea:focus {
   background: #475569;
   color: #e2e8f0;
 }
+@media (max-width: 768px) {
+  .bottom-bar {
+    bottom: 48px;
+  }
+
+  .main-content {
+    padding-bottom: 170px;
+  }
+}
+
+[class*="netlify-badge"],
+[id*="netlify-badge"],
+a[href*="netlify.com"][style*="position: fixed"],
+a[href*="netlify.com"][style*="z-index"] {
+  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
