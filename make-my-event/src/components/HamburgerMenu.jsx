@@ -5,6 +5,7 @@ export default function HamburgerMenu({
   walletBalance,
   totalUsersCount,
   onSelectOption,
+  onOpenSupportModal,
   onLogout
 }) {
   if (!isOpen) return null;
@@ -54,6 +55,16 @@ export default function HamburgerMenu({
           <button onClick={() => handleClick("support")}>
             Customer Support
           </button>
+          {currentUser && onOpenSupportModal && (
+            <button
+              onClick={() => {
+                onClose();
+                onOpenSupportModal();
+              }}
+            >
+              File Complaint
+            </button>
+          )}
           <button onClick={() => handleClick("createEvent")}>
             Create an Event
           </button>

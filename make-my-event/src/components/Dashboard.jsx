@@ -6,9 +6,10 @@ import HamburgerMenu from "./HamburgerMenu";
 import TicketReceipt from "./TicketReceipt";
 
 const parseEventDateTime = (dateStr, timeStr = "18:00") => {
+  if (!dateStr) return new Date(0);
   const [year, month, day] = dateStr.split("-").map(Number);
-  const [hour, minute] = timeStr.split(":").map(Number);
-  return new Date(year, month - 1, day, hour || 0, minute || 0, 0);
+  const [hour, minute] = (timeStr || "18:00").split(":").map(Number);
+  return new Date(year, (month || 1) - 1, day || 1, hour || 0, minute || 0, 0);
 };
 
 export const getTicketStatus = (ticket) => {
@@ -19,6 +20,17 @@ export const getTicketStatus = (ticket) => {
   if (now >= start && now <= end) return "live";
   if (now < start) return "upcoming";
   return "attended";
+};
+
+const canFileTicketComplaint = (ticket) => {
+  const status = getTicketStatus(ticket);
+  return status === "upcoming" || status === "live";
+};
+
+const isFutureEvent = (event) => {
+  if (!event?.date) return false;
+  const eventMs = parseEventDateTime(event.date, event.time || "23:59").getTime();
+  return eventMs >= Date.now();
 };
 
 const getCabStatus = (cab) => {
@@ -93,7 +105,6 @@ const downloadTicketPdf = (ticket) => {
     `Sent To       : Mobile ${ticket.sentToMobile} (WhatsApp & SMS) & ${ticket.sentToEmail}`
   ];
 
-  // Minimal valid PDF generator so the downloaded file opens as a PDF document
   const escapePdf = (str) =>
     String(str).replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
 
@@ -147,6 +158,10 @@ export default function Dashboard({
   walletTransactions,
   totalUsersCount = 1,
   activityLog = [],
+  supportTickets = [],
+  onFileTicketComplaint,
+  onReplySupportTicket,
+  onOpenSupportModal,
   onCompleteBooking,
   onCancelTicket,
   onBookCab,
@@ -160,6 +175,7 @@ export default function Dashboard({
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [selectedEventDate, setSelectedEventDate] = useState("");
   const [selectedCity, setSelectedCity] = useState("All Cities");
   const [selectedCategory, setSelectedCategory] = useState(null);
   const [bottomFilter, setBottomFilter] = useState("all");
@@ -168,6 +184,12 @@ export default function Dashboard({
   const [selectedTicketReceipt, setSelectedTicketReceipt] = useState(null);
   const [cancelModalTicket, setCancelModalTicket] = useState(null);
   const [toast, setToast] = useState("");
+
+  // Ticket-specific Complaint States
+  const [complaintTicketNumber, setComplaintTicketNumber] = useState(null);
+  const [complaintSubject, setComplaintSubject] = useState("");
+  const [complaintMessage, setComplaintMessage] = useState("");
+  const [complaintReplyText, setComplaintReplyText] = useState({});
 
   // Cab Booking Modal States
   const [cabModalTicket, setCabModalTicket] = useState(null);
@@ -248,6 +270,27 @@ export default function Dashboard({
     return found ? found.image : EVENT_CATEGORIES[0].image;
   };
 
+  const getTicketComplaints = (ticket) => {
+    const linkedFromSupport = supportTickets.filter(
+      (st) =>
+        st.bookingRef === ticket.ticketNumber &&
+        (!currentUser || !st.userId || st.userId === currentUser.userId)
+    );
+    if (linkedFromSupport.length > 0) return linkedFromSupport;
+    return ticket.complaints || [];
+  };
+
+  const hasFiledComplaint = (ticket) => getTicketComplaints(ticket).length > 0;
+
+  const isTicketResolvedByAdmin = (ticket) =>
+    Boolean(ticket?.adminResolved) ||
+    getTicketComplaints(ticket).some((c) => c.status === "RESOLVED");
+
+  const canManageUpcomingTicketActions = (ticket) =>
+    getTicketStatus(ticket) === "upcoming" &&
+    !hasFiledComplaint(ticket) &&
+    !isTicketResolvedByAdmin(ticket);
+
   const handleUseCurrentLocation = () => {
     if (!navigator.geolocation) {
       showToast("Geolocation is not supported in this browser.");
@@ -271,6 +314,7 @@ export default function Dashboard({
   };
 
   const openCabBookingModal = (ticket) => {
+    if (!canManageUpcomingTicketActions(ticket)) return;
     setCabModalTicket(ticket);
     setCabPickup("");
     setLocatingCab(false);
@@ -300,6 +344,7 @@ export default function Dashboard({
     }
     if (modalName === "tickets") {
       setSelectedTicketReceipt(null);
+      setComplaintTicketNumber(null);
     }
     if (modalName === "records") {
       setRecordsTab("cab");
@@ -315,6 +360,146 @@ export default function Dashboard({
       setLatestFoodBill(null);
     }
     setActiveModal(modalName);
+  };
+
+  const handleTicketComplaintSubmit = (e, ticket) => {
+    e.preventDefault();
+    if (!canFileTicketComplaint(ticket)) return;
+    const subj = complaintSubject.trim();
+    const msg = complaintMessage.trim();
+    if (!subj || !msg) return;
+
+    onFileTicketComplaint?.(ticket.ticketNumber, {
+      category: "TICKET_ISSUE",
+      subject: subj,
+      message: msg
+    });
+
+    setComplaintSubject("");
+    setComplaintMessage("");
+    setComplaintTicketNumber(null);
+    showToast(`Complaint recorded on ticket ${ticket.ticketNumber}.`);
+  };
+
+  const renderTicketComplaintsBlock = (ticket) => {
+    const eligible = canFileTicketComplaint(ticket) && !hasFiledComplaint(ticket);
+    const isFormOpen = eligible && complaintTicketNumber === ticket.ticketNumber;
+    const ticketComplaints = getTicketComplaints(ticket);
+
+    return (
+      <div
+        onClick={(e) => e.stopPropagation()}
+        style={{ marginTop: "8px" }}
+      >
+        {eligible && (
+          <button
+            type="button"
+            className="btn-secondary btn-xs"
+            onClick={() => {
+              setComplaintTicketNumber(isFormOpen ? null : ticket.ticketNumber);
+              setComplaintSubject("");
+              setComplaintMessage("");
+            }}
+          >
+            {isFormOpen ? "Cancel Complaint Form" : "File Complaint"}
+          </button>
+        )}
+
+        {isFormOpen && (
+          <form
+            className="auth-subform"
+            style={{ marginTop: "8px" }}
+            onSubmit={(e) => handleTicketComplaintSubmit(e, ticket)}
+          >
+            <input
+              type="text"
+              placeholder="Complaint subject"
+              value={complaintSubject}
+              onChange={(e) => setComplaintSubject(e.target.value)}
+              required
+            />
+            <textarea
+              rows={2}
+              placeholder={`Describe your issue for ${ticket.ticketNumber}...`}
+              value={complaintMessage}
+              onChange={(e) => setComplaintMessage(e.target.value)}
+              required
+            />
+            <button type="submit" className="btn-primary btn-sm">
+              Submit Complaint for {ticket.ticketNumber}
+            </button>
+          </form>
+        )}
+
+        {ticketComplaints.length > 0 && (
+          <div style={{ marginTop: "8px" }}>
+            {ticketComplaints.map((c) => {
+              const isResolved = c.status === "RESOLVED";
+              const refundedAmt = Number(c.refundAmount ?? c.amount ?? 0);
+              return (
+                <div
+                  key={c.id}
+                  style={{
+                    padding: "8px",
+                    borderRadius: "6px",
+                    border: "1px solid #334155",
+                    marginTop: "6px",
+                    fontSize: "0.85rem"
+                  }}
+                >
+                  <div>
+                    <strong>
+                      {isResolved
+                        ? `Issue resolved and refund credited with amount of ₹${refundedAmt}`
+                        : "Filed complaint to Admin"}
+                    </strong>{" "}
+                    — <span>{c.subject}</span>
+                  </div>
+                  {c.resolutionNote && (
+                    <div style={{ marginTop: "4px" }}>
+                      <strong>Note:</strong> {c.resolutionNote}
+                    </div>
+                  )}
+                  {(c.messages || []).map((m, idx) => (
+                    <div key={idx} style={{ marginTop: "4px" }}>
+                      <strong>{m.sender === "admin" ? "Admin" : "You"}:</strong>{" "}
+                      {m.text}
+                    </div>
+                  ))}
+                  {!isResolved && (
+                    <div style={{ display: "flex", gap: "6px", marginTop: "6px" }}>
+                      <input
+                        type="text"
+                        placeholder="Reply to admin..."
+                        value={complaintReplyText[c.id] || ""}
+                        onChange={(e) =>
+                          setComplaintReplyText((prev) => ({
+                            ...prev,
+                            [c.id]: e.target.value
+                          }))
+                        }
+                      />
+                      <button
+                        type="button"
+                        className="btn-secondary btn-xs"
+                        onClick={() => {
+                          const reply = (complaintReplyText[c.id] || "").trim();
+                          if (!reply) return;
+                          onReplySupportTicket?.(c.id, "user", reply);
+                          setComplaintReplyText((prev) => ({ ...prev, [c.id]: "" }));
+                        }}
+                      >
+                        Send
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
   };
 
   const handleWalletRefundBeforeDelete = () => {
@@ -379,36 +564,44 @@ export default function Dashboard({
       ? categoriesWithCounts
       : categoriesWithCounts.filter((cat) => cat.count > 0);
 
-  const upcomingBookedTickets = tickets.filter(
-    (t) => getTicketStatus(t) === "upcoming"
+  const upcomingBookedTickets = tickets.filter((t) =>
+    canManageUpcomingTicketActions(t)
   );
 
   const eligibleFoodTickets = tickets.filter((t) => {
     const status = getTicketStatus(t);
-    return status === "upcoming" || status === "live";
+    return (status === "upcoming" || status === "live") && !hasFiledComplaint(t);
   });
 
   const isShowingEvents = Boolean(
-    selectedCategory || searchQuery.trim() || bottomFilter !== "all"
+    selectedCategory ||
+      searchQuery.trim() ||
+      selectedEventDate ||
+      bottomFilter !== "all"
   );
 
   const filteredEvents = cityEvents.filter((event) => {
-    const matchesSearch = event.title
-      .toLowerCase()
-      .includes(searchQuery.trim().toLowerCase());
+    const matchesSearch =
+      !searchQuery.trim() ||
+      event.title.toLowerCase().includes(searchQuery.trim().toLowerCase());
     const matchesCategory =
       !selectedCategory || event.category === selectedCategory;
+
+    const matchesSelectedDate =
+      !selectedEventDate ||
+      (isFutureEvent(event) && event.date === selectedEventDate);
 
     let matchesBottom = true;
     if (bottomFilter === "offers") matchesBottom = Boolean(event.offerText);
     if (bottomFilter === "popular") matchesBottom = event.isPopular;
 
-    return matchesSearch && matchesCategory && matchesBottom;
+    return matchesSearch && matchesCategory && matchesSelectedDate && matchesBottom;
   });
 
   const handleBackToCategories = () => {
     setSelectedCategory(null);
     setSearchQuery("");
+    setSelectedEventDate("");
     setBottomFilter("all");
   };
 
@@ -521,6 +714,10 @@ export default function Dashboard({
   };
 
   const handleConfirmCancellation = () => {
+    if (!canManageUpcomingTicketActions(cancelModalTicket)) {
+      setCancelModalTicket(null);
+      return;
+    }
     const info = calculateCancellationRefund(cancelModalTicket);
     onCancelTicket(cancelModalTicket.ticketNumber, info.percent, info.amount);
     showToast(
@@ -537,6 +734,10 @@ export default function Dashboard({
     );
     if (!match) {
       setFoodError("Ticket number not found. Please check your booked tickets.");
+      return;
+    }
+    if (hasFiledComplaint(match)) {
+      setFoodError("Food ordering is disabled for tickets with a filed or resolved complaint.");
       return;
     }
     const status = getTicketStatus(match);
@@ -652,6 +853,18 @@ export default function Dashboard({
 
   const handleSupportSubmit = (e) => {
     e.preventDefault();
+    const trimmed = supportMsg.trim();
+    if (!trimmed) return;
+    if (currentUser && onFileTicketComplaint) {
+      const targetTicket = eligibleFoodTickets[0] || tickets[0];
+      if (targetTicket) {
+        onFileTicketComplaint(targetTicket.ticketNumber, {
+          category: "GENERAL",
+          subject: `Support Query (${targetTicket.ticketNumber})`,
+          message: trimmed
+        });
+      }
+    }
     setSupportMsg("");
     setActiveModal(null);
     showToast("Support ticket submitted. Our team will contact you shortly.");
@@ -667,14 +880,18 @@ export default function Dashboard({
 
   const getEventsHeading = () => {
     if (bottomFilter === "upcoming") return "Your Booked Upcoming Events";
+    const dateSuffix = selectedEventDate ? ` on ${selectedEventDate}` : "";
     if (selectedCategory) {
       return `${selectedCategory}${
         selectedCity !== "All Cities" ? ` in ${selectedCity}` : ""
-      }`;
+      }${dateSuffix}`;
     }
-    if (bottomFilter === "offers") return "Best Offer Events";
-    if (bottomFilter === "popular") return "Most Popular Events";
-    return `Search Results for "${searchQuery.trim()}"`;
+    if (bottomFilter === "offers") return `Best Offer Events${dateSuffix}`;
+    if (bottomFilter === "popular") return `Most Popular Events${dateSuffix}`;
+    if (searchQuery.trim()) {
+      return `Search Results for "${searchQuery.trim()}"${dateSuffix}`;
+    }
+    return `Future Events${dateSuffix}`;
   };
 
   return (
@@ -709,6 +926,17 @@ export default function Dashboard({
             }}
           />
 
+          <input
+            type="date"
+            className="search-input"
+            aria-label="Filter future events by date"
+            value={selectedEventDate}
+            onChange={(e) => {
+              setSelectedEventDate(e.target.value);
+              if (bottomFilter === "upcoming") setBottomFilter("all");
+            }}
+          />
+
           <select
             className="city-select"
             value={selectedCity}
@@ -731,6 +959,7 @@ export default function Dashboard({
         walletBalance={walletBalance}
         totalUsersCount={totalUsersCount}
         onSelectOption={openModal}
+        onOpenSupportModal={onOpenSupportModal}
         onLogout={onLogout}
       />
 
@@ -829,8 +1058,9 @@ export default function Dashboard({
               <div className="city-empty-box">
                 <h3>No Booked Upcoming Events</h3>
                 <p>
-                  You have not booked any upcoming events yet. Browse categories
-                  and book an event to see cab and cancellation options here.
+                  You have no active upcoming tickets without a filed complaint.
+                  Check My Tickets for any complaint status or browse categories
+                  to book an event.
                 </p>
                 <button
                   className="btn-primary"
@@ -869,22 +1099,26 @@ export default function Dashboard({
                         Seats: <strong>{ticket.seatNumbers.join(", ")}</strong>
                       </p>
 
-                      <div className="upcoming-card-actions">
-                        <button
-                          type="button"
-                          className="btn-primary"
-                          onClick={() => openCabBookingModal(ticket)}
-                        >
-                          Book Nearest Cab Service
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-danger-outline"
-                          onClick={() => setCancelModalTicket(ticket)}
-                        >
-                          Cancel Booking
-                        </button>
-                      </div>
+                      {canManageUpcomingTicketActions(ticket) && (
+                        <div className="upcoming-card-actions">
+                          <button
+                            type="button"
+                            className="btn-primary"
+                            onClick={() => openCabBookingModal(ticket)}
+                          >
+                            Book Nearest Cab Service
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-danger-outline"
+                            onClick={() => setCancelModalTicket(ticket)}
+                          >
+                            Cancel Booking
+                          </button>
+                        </div>
+                      )}
+
+                      {renderTicketComplaintsBlock(ticket)}
                     </div>
                   </div>
                 ))}
@@ -907,7 +1141,7 @@ export default function Dashboard({
             <div className="events-grid">
               {filteredEvents.length === 0 ? (
                 <p className="empty-state">
-                  No events match your current search or filter.
+                  No future events match your current search, date, or filter.
                 </p>
               ) : (
                 filteredEvents.map((event) => (
@@ -928,10 +1162,10 @@ export default function Dashboard({
                       <span className="event-badge">{event.category}</span>
                       <h3>{event.title}</h3>
                       <p className="event-meta">
-                        {event.venue}, <strong>{event.city}</strong>
+                        Place: <strong>{event.venue}, {event.city}</strong>
                       </p>
                       <p className="event-meta">
-                        {event.date} • {event.time || "18:00"}
+                        Date: <strong>{event.date}</strong> • {event.time || "18:00"}
                       </p>
                       <div className="event-card-footer">
                         <span className="event-price">₹{event.price}</span>
@@ -957,6 +1191,7 @@ export default function Dashboard({
           onClick={() => {
             setSelectedCategory(null);
             setSearchQuery("");
+            setSelectedEventDate("");
             setBottomFilter(bottomFilter === "offers" ? "all" : "offers");
           }}
         >
@@ -973,6 +1208,7 @@ export default function Dashboard({
           onClick={() => {
             setSelectedCategory(null);
             setSearchQuery("");
+            setSelectedEventDate("");
             setBottomFilter(bottomFilter === "popular" ? "all" : "popular");
           }}
         >
@@ -983,6 +1219,7 @@ export default function Dashboard({
           onClick={() => {
             setSelectedCategory(null);
             setSearchQuery("");
+            setSelectedEventDate("");
             setBottomFilter(bottomFilter === "upcoming" ? "all" : "upcoming");
           }}
         >
@@ -1364,7 +1601,7 @@ export default function Dashboard({
                       >
                         Download Ticket PDF
                       </button>
-                      {getTicketStatus(activeReceiptTicket) === "upcoming" && (
+                      {canManageUpcomingTicketActions(activeReceiptTicket) && (
                         <>
                           <button
                             type="button"
@@ -1387,6 +1624,7 @@ export default function Dashboard({
                         </>
                       )}
                     </div>
+                    {renderTicketComplaintsBlock(activeReceiptTicket)}
                   </div>
                 ) : tickets.length === 0 ? (
                   <p>No tickets booked yet.</p>
@@ -1394,6 +1632,8 @@ export default function Dashboard({
                   <div className="my-tickets-list">
                     {tickets.map((ticket) => {
                       const status = getTicketStatus(ticket);
+                      const showTicketActions =
+                        canManageUpcomingTicketActions(ticket);
                       return (
                         <div
                           key={ticket.ticketNumber}
@@ -1416,13 +1656,14 @@ export default function Dashboard({
                             <span className="my-ticket-members">
                               {getTicketStatusText(ticket, status)}
                             </span>
+                            {renderTicketComplaintsBlock(ticket)}
                           </div>
                           <div className="my-ticket-right">
                             <span className={`status-badge status-${status}`}>
                               {status.toUpperCase()}
                             </span>
                             <small>{ticket.ticketNumber}</small>
-                            {status === "upcoming" && (
+                            {showTicketActions && (
                               <div className="ticket-row-actions">
                                 <button
                                   type="button"
@@ -1490,19 +1731,18 @@ export default function Dashboard({
                       </button>
                     </div>
 
-                    <div className="event-mini-summary">
-                      <p>
-                        Total Registered Users on Website:{" "}
-                        <strong>{totalUsersCount}</strong> | Recorded User &
-                        Booking Activities: <strong>{activityLog.length}</strong>
-                      </p>
-                      {activityLog.length > 0 && (
-                        <p>
-                          Latest Activity: <strong>{activityLog[0].summary}</strong>
-                        </p>
-                      )}
-                    </div>
-
+                    {(() => {
+                       const tabType = recordsTab === "cab" ? "CAB_BOOKED" : "FOOD_ORDERED";
+         const latestTabActivity = activityLog.find((item) => item.type === tabType);
+  return latestTabActivity ? (
+    <div className="event-mini-summary">
+      <p>
+        Latest {recordsTab === "cab" ? "Cab" : "Food"} Activity:{" "}
+        <strong>{latestTabActivity.summary}</strong>
+      </p>
+    </div>
+  ) : null;
+})()}
                     {recordsTab === "cab" && (
                       <>
                         {selectedCabRecord ? (
@@ -1889,9 +2129,23 @@ export default function Dashboard({
                   onChange={(e) => setSupportMsg(e.target.value)}
                   required
                 />
-                <button type="submit" className="btn-primary">
-                  Submit Support Request
-                </button>
+                <div className="modal-actions-row">
+                  <button type="submit" className="btn-primary">
+                    Submit Support Request
+                  </button>
+                  {onOpenSupportModal && (
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() => {
+                        setActiveModal(null);
+                        onOpenSupportModal();
+                      }}
+                    >
+                      File Complaint
+                    </button>
+                  )}
+                </div>
               </form>
             )}
 
