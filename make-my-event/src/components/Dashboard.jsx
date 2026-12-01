@@ -33,6 +33,48 @@ const isFutureEvent = (event) => {
   return eventMs >= Date.now();
 };
 
+const parseEventOfferDiscount = (basePrice, offerText = "") => {
+  const price = Number(basePrice || 0);
+  const raw = String(offerText || "").trim();
+  if (!price || !raw) {
+    return {
+      discountAmount: 0,
+      discountedPrice: price,
+      offerLabel: "",
+      couponCode: ""
+    };
+  }
+
+  const pctMatch = raw.match(/(\d+(?:\.\d+)?)\s*%/);
+  const flatMatch =
+    raw.match(/(?:₹|rs\.?|inr|flat|coupon|code)\s*(\d+(?:\.\d+)?)/i) ||
+    raw.match(/(\d+(?:\.\d+)?)\s*(?:off)/i);
+  const codeMatch = raw.match(/\b[A-Z]{2,}[A-Z0-9_-]{2,}\b/);
+
+  let discountAmount = 0;
+  if (pctMatch) {
+    const pct = Math.min(100, Math.max(0, Number(pctMatch[1])));
+    discountAmount = Math.round((price * pct) / 100);
+  } else if (flatMatch) {
+    discountAmount = Math.round(Number(flatMatch[1]));
+  }
+
+  discountAmount = Math.min(price, Math.max(0, discountAmount));
+  return {
+    discountAmount,
+    discountedPrice: Math.max(0, price - discountAmount),
+    offerLabel: raw,
+    couponCode: codeMatch ? codeMatch[0] : ""
+  };
+};
+
+const getCreatedEventDivision = (ev) => {
+  if (ev.cancelled) return "cancelled";
+  const dt = parseEventDateTime(ev.date, ev.time || "18:00").getTime();
+  if (dt >= Date.now()) return "upcoming";
+  return "attended";
+};
+
 const getCabStatus = (cab) => {
   if (cab.cancelled) return "cancelled";
   const tripTimeMs = parseEventDateTime(cab.tripDate, cab.tripTime).getTime();
@@ -170,12 +212,14 @@ export default function Dashboard({
   onUpdateProfile,
   onCompleteFoodOrder,
   onCreateEvent,
+  onCancelCreatedEvent,
   onDeleteAccount,
   onLogout
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedEventDate, setSelectedEventDate] = useState("");
+  const [dateInputType, setDateInputType] = useState("text");
   const [selectedCity, setSelectedCity] = useState("All Cities");
   const [selectedCategory, setSelectedCategory] = useState(null);
   const [bottomFilter, setBottomFilter] = useState("all");
@@ -203,10 +247,12 @@ export default function Dashboard({
   const [cabError, setCabError] = useState("");
   const [latestCabReceipt, setLatestCabReceipt] = useState(null);
 
-  // Records Modal States (Cab, Food & Activity)
+  // Records Modal States (Cab, Food & Created Events)
   const [recordsTab, setRecordsTab] = useState("cab");
   const [selectedCabRecordId, setSelectedCabRecordId] = useState(null);
   const [selectedFoodRecordId, setSelectedFoodRecordId] = useState(null);
+  const [selectedCreatedEventId, setSelectedCreatedEventId] = useState(null);
+  const [locallyCancelledEventIds, setLocallyCancelledEventIds] = useState([]);
 
   // Profile & Account Deletion States
   const [isEditingProfile, setIsEditingProfile] = useState(false);
@@ -260,6 +306,74 @@ export default function Dashboard({
     ? foodOrders.find((f) => f.billId === selectedFoodRecordId) || null
     : null;
 
+  const cancelledEventIdsFromLogs = new Set(
+    activityLog
+      .filter((log) => log.type === "EVENT_CANCELLED" && log.eventId)
+      .map((log) => String(log.eventId))
+  );
+
+  const isCreatedEventCancelled = (ev) =>
+    Boolean(ev.cancelled) ||
+    locallyCancelledEventIds.includes(String(ev.id)) ||
+    cancelledEventIdsFromLogs.has(String(ev.id));
+
+  const myCreatedEvents = currentUser
+    ? (() => {
+        const fromEvents = events.filter(
+          (ev) => ev.createdByUserId === currentUser.userId
+        );
+        const fromLogs = activityLog
+          .filter(
+            (log) =>
+              log.type === "EVENT_CREATED" &&
+              log.userId === currentUser.userId
+          )
+          .map((log) => ({
+            id: log.eventId || log.id,
+            title: log.eventTitle || "Untitled Event",
+            category: log.category || "General",
+            city:
+              log.city ||
+              (log.venue ? log.venue.split(",").pop().trim() : ""),
+            venue: log.venue || "—",
+            date:
+              log.date ||
+              (log.dateTime ? log.dateTime.split(" at ")[0] : "—"),
+            time:
+              log.time ||
+              (log.dateTime ? log.dateTime.split(" at ")[1] : "18:00"),
+            price: Number(log.price || 0),
+            offerText: log.offerText || "",
+            createdByUserId: log.userId,
+            createdByName: log.fullName || currentUser.fullName,
+            createdByMobile: log.mobile || currentUser.mobile,
+            createdByEmail: log.email || currentUser.email,
+            createdAt: log.timestamp || "—"
+          }));
+
+        const merged = new Map();
+        [...fromEvents, ...fromLogs].forEach((ev) => {
+          const key = `${ev.title}-${ev.date}-${ev.venue}`;
+          const normalized = {
+            ...ev,
+            cancelled: isCreatedEventCancelled(ev)
+          };
+          if (!merged.has(key)) {
+            merged.set(key, normalized);
+          } else if (normalized.cancelled) {
+            merged.set(key, { ...merged.get(key), cancelled: true });
+          }
+        });
+        return Array.from(merged.values());
+      })()
+    : [];
+
+  const selectedCreatedEvent = selectedCreatedEventId
+    ? myCreatedEvents.find(
+        (ev) => String(ev.id) === String(selectedCreatedEventId)
+      ) || null
+    : null;
+
   const showToast = (msg) => {
     setToast(msg);
     setTimeout(() => setToast(""), 3500);
@@ -308,7 +422,9 @@ export default function Dashboard({
       },
       () => {
         setLocatingCab(false);
-        setCabError("Unable to fetch current location. Please check location permission or enter pickup manually.");
+        setCabError(
+          "Unable to fetch current location. Please check location permission or enter pickup manually."
+        );
       }
     );
   };
@@ -346,10 +462,11 @@ export default function Dashboard({
       setSelectedTicketReceipt(null);
       setComplaintTicketNumber(null);
     }
-    if (modalName === "records") {
+    if (modalName === "records" || modalName === "createEvent") {
       setRecordsTab("cab");
       setSelectedCabRecordId(null);
       setSelectedFoodRecordId(null);
+      setSelectedCreatedEventId(null);
     }
     if (modalName === "orderFood") {
       setFoodTicketInput("");
@@ -382,7 +499,8 @@ export default function Dashboard({
   };
 
   const renderTicketComplaintsBlock = (ticket) => {
-    const eligible = canFileTicketComplaint(ticket) && !hasFiledComplaint(ticket);
+    const eligible =
+      canFileTicketComplaint(ticket) && !hasFiledComplaint(ticket);
     const isFormOpen = eligible && complaintTicketNumber === ticket.ticketNumber;
     const ticketComplaints = getTicketComplaints(ticket);
 
@@ -486,7 +604,10 @@ export default function Dashboard({
                           const reply = (complaintReplyText[c.id] || "").trim();
                           if (!reply) return;
                           onReplySupportTicket?.(c.id, "user", reply);
-                          setComplaintReplyText((prev) => ({ ...prev, [c.id]: "" }));
+                          setComplaintReplyText((prev) => ({
+                            ...prev,
+                            [c.id]: ""
+                          }));
                         }}
                       >
                         Send
@@ -497,6 +618,204 @@ export default function Dashboard({
               );
             })}
           </div>
+        )}
+      </div>
+    );
+  };
+
+  const handleCancelUserCreatedEvent = (ev) => {
+    const division = getCreatedEventDivision(ev);
+    if (division !== "upcoming") return;
+
+    setLocallyCancelledEventIds((prev) =>
+      prev.includes(String(ev.id)) ? prev : [...prev, String(ev.id)]
+    );
+    onCancelCreatedEvent?.(ev.id, ev);
+    showToast(`Event "${ev.title}" marked as Cancelled.`);
+  };
+
+  const renderCreatedEventDetail = (ev) => {
+    const division = getCreatedEventDivision(ev);
+    const badgeClass =
+      division === "cancelled"
+        ? "status-canceled"
+        : division === "attended"
+        ? "status-attended"
+        : "status-upcoming";
+
+    return (
+      <div className="auth-subform">
+        <button
+          type="button"
+          className="back-btn"
+          onClick={() => setSelectedCreatedEventId(null)}
+        >
+          ← Back to Created Events ({myCreatedEvents.length})
+        </button>
+
+        <div className="receipt-card">
+          <div className="modal-header">
+            <div>
+              <span className="receipt-brand">Created Event Details</span>
+              <h3>{ev.title}</h3>
+            </div>
+            <span className={`status-badge ${badgeClass}`}>
+              {division.toUpperCase()}
+            </span>
+          </div>
+
+          <div className="receipt-meta-grid">
+            <div>
+              <span className="meta-label">Event ID</span>
+              <strong>{ev.id}</strong>
+            </div>
+            <div>
+              <span className="meta-label">Event Status</span>
+              <strong>{division.toUpperCase()}</strong>
+            </div>
+            <div>
+              <span className="meta-label">Category</span>
+              <strong>{ev.category}</strong>
+            </div>
+            <div>
+              <span className="meta-label">Venue & City</span>
+              <strong>
+                {ev.venue}
+                {ev.city && !String(ev.venue).includes(ev.city)
+                  ? `, ${ev.city}`
+                  : ""}
+              </strong>
+            </div>
+            <div>
+              <span className="meta-label">Event Date & Time</span>
+              <strong>
+                {ev.date} at {ev.time || "18:00"}
+              </strong>
+            </div>
+            <div>
+              <span className="meta-label">Ticket Price</span>
+              <strong>₹{ev.price}</strong>
+            </div>
+            <div>
+              <span className="meta-label">Offer / Coupon</span>
+              <strong>{ev.offerText || "None"}</strong>
+            </div>
+            <div>
+              <span className="meta-label">Created By</span>
+              <strong>
+                {ev.createdByName || currentUser.fullName} (@
+                {ev.createdByUserId || currentUser.userId})
+              </strong>
+            </div>
+            <div>
+              <span className="meta-label">Created On</span>
+              <strong>{ev.createdAt || "—"}</strong>
+            </div>
+          </div>
+
+          {division === "upcoming" && (
+            <div className="modal-actions-row" style={{ marginTop: "12px" }}>
+              <button
+                type="button"
+                className="btn-danger"
+                onClick={() => handleCancelUserCreatedEvent(ev)}
+              >
+                Cancel Event
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  const renderCreatedEventGroup = (title, items, badgeLabel, badgeClass, emptyText) => (
+    <div style={{ marginTop: "14px" }}>
+      <h4 style={{ marginBottom: "8px" }}>
+        {title} ({items.length})
+      </h4>
+      {items.length === 0 ? (
+        <p className="empty-state">{emptyText}</p>
+      ) : (
+        <div className="my-tickets-list">
+          {items.map((ev) => (
+            <div
+              key={ev.id}
+              role="button"
+              tabIndex={0}
+              className="my-ticket-row"
+              onClick={() => setSelectedCreatedEventId(ev.id)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  setSelectedCreatedEventId(ev.id);
+                }
+              }}
+            >
+              <div className="my-ticket-main">
+                <strong>{ev.title}</strong>
+                <span>
+                  {ev.category} • {ev.venue}
+                </span>
+                <span>
+                  {ev.date} at {ev.time || "18:00"} • ₹{ev.price}
+                  {ev.offerText ? ` • Offer: ${ev.offerText}` : ""}
+                </span>
+                {ev.createdAt && <small>Created on: {ev.createdAt}</small>}
+              </div>
+              <div className="my-ticket-right">
+                <span className={`status-badge ${badgeClass}`}>
+                  {badgeLabel}
+                </span>
+                <small>Tap for details</small>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+
+  const renderCreatedEventsList = () => {
+    const upcomingCreated = myCreatedEvents.filter(
+      (ev) => getCreatedEventDivision(ev) === "upcoming"
+    );
+    const attendedCreated = myCreatedEvents.filter(
+      (ev) => getCreatedEventDivision(ev) === "attended"
+    );
+    const cancelledCreated = myCreatedEvents.filter(
+      (ev) => getCreatedEventDivision(ev) === "cancelled"
+    );
+
+    return (
+      <div className="auth-subform">
+        <p className="event-meta">
+          Total Events Created by You: <strong>{myCreatedEvents.length}</strong>{" "}
+          (Tap any event to view full details)
+        </p>
+
+        {renderCreatedEventGroup(
+          "Upcoming Created Events",
+          upcomingCreated,
+          "UPCOMING",
+          "status-upcoming",
+          "No upcoming created events."
+        )}
+
+        {renderCreatedEventGroup(
+          "Attended Created Events",
+          attendedCreated,
+          "ATTENDED",
+          "status-attended",
+          "No attended created events yet."
+        )}
+
+        {renderCreatedEventGroup(
+          "Cancelled Created Events",
+          cancelledCreated,
+          "CANCELLED",
+          "status-canceled",
+          "No cancelled created events."
         )}
       </div>
     );
@@ -550,7 +869,9 @@ export default function Dashboard({
     onDeleteAccount();
   };
 
-  const cityEvents = events.filter(
+  const activeEvents = events.filter((ev) => !isCreatedEventCancelled(ev));
+
+  const cityEvents = activeEvents.filter(
     (event) => selectedCity === "All Cities" || event.city === selectedCity
   );
 
@@ -570,7 +891,9 @@ export default function Dashboard({
 
   const eligibleFoodTickets = tickets.filter((t) => {
     const status = getTicketStatus(t);
-    return (status === "upcoming" || status === "live") && !hasFiledComplaint(t);
+    return (
+      (status === "upcoming" || status === "live") && !hasFiledComplaint(t)
+    );
   });
 
   const isShowingEvents = Boolean(
@@ -595,13 +918,16 @@ export default function Dashboard({
     if (bottomFilter === "offers") matchesBottom = Boolean(event.offerText);
     if (bottomFilter === "popular") matchesBottom = event.isPopular;
 
-    return matchesSearch && matchesCategory && matchesSelectedDate && matchesBottom;
+    return (
+      matchesSearch && matchesCategory && matchesSelectedDate && matchesBottom
+    );
   });
 
   const handleBackToCategories = () => {
     setSelectedCategory(null);
     setSearchQuery("");
     setSelectedEventDate("");
+    setDateInputType("text");
     setBottomFilter("all");
   };
 
@@ -615,7 +941,14 @@ export default function Dashboard({
       showToast("Please log in to book tickets.");
       return;
     }
-    setBookingEvent(event);
+    const offerInfo = parseEventOfferDiscount(event.price, event.offerText);
+    setBookingEvent({
+      ...event,
+      originalPrice: event.price,
+      price: offerInfo.discountedPrice,
+      offerDiscountAmount: offerInfo.discountAmount,
+      couponApplied: offerInfo.couponCode
+    });
   };
 
   const handleProfileSave = (e) => {
@@ -644,7 +977,9 @@ export default function Dashboard({
     onDepositWallet(amount, depositGateway, depositRef.trim());
     setDepositAmount("");
     setDepositRef("");
-    showToast(`₹${amount} added to your Make My Event Wallet via ${depositGateway}.`);
+    showToast(
+      `₹${amount} added to your Make My Event Wallet via ${depositGateway}.`
+    );
   };
 
   const chosenCab =
@@ -657,14 +992,19 @@ export default function Dashboard({
   const handleConfirmCabBooking = (e) => {
     e.preventDefault();
     if (!cabPickup.trim()) {
-      setCabError("Please enter your pickup address or landmark or use current location.");
+      setCabError(
+        "Please enter your pickup address or landmark or use current location."
+      );
       return;
     }
     if (!cabTripDate || !cabTripTime) {
       setCabError("Please select pickup date and time.");
       return;
     }
-    if (cabPayMethod === "Make My Event Wallet" && walletBalance < cabGrandTotal) {
+    if (
+      cabPayMethod === "Make My Event Wallet" &&
+      walletBalance < cabGrandTotal
+    ) {
       setCabError(`Insufficient Wallet Balance (₹${walletBalance}).`);
       return;
     }
@@ -729,15 +1069,17 @@ export default function Dashboard({
   const handleVerifyFoodTicket = (e) => {
     e.preventDefault();
     const code = foodTicketInput.trim().toUpperCase();
-    const match = tickets.find(
-      (t) => t.ticketNumber.toUpperCase() === code
-    );
+    const match = tickets.find((t) => t.ticketNumber.toUpperCase() === code);
     if (!match) {
-      setFoodError("Ticket number not found. Please check your booked tickets.");
+      setFoodError(
+        "Ticket number not found. Please check your booked tickets."
+      );
       return;
     }
     if (hasFiledComplaint(match)) {
-      setFoodError("Food ordering is disabled for tickets with a filed or resolved complaint.");
+      setFoodError(
+        "Food ordering is disabled for tickets with a filed or resolved complaint."
+      );
       return;
     }
     const status = getTicketStatus(match);
@@ -763,15 +1105,18 @@ export default function Dashboard({
     });
   };
 
-  const selectedFoodItems = FOOD_MENU.filter((item) => foodCart[item.id] > 0).map(
-    (item) => ({
-      ...item,
-      qty: foodCart[item.id],
-      lineTotal: item.price * foodCart[item.id]
-    })
-  );
+  const selectedFoodItems = FOOD_MENU.filter(
+    (item) => foodCart[item.id] > 0
+  ).map((item) => ({
+    ...item,
+    qty: foodCart[item.id],
+    lineTotal: item.price * foodCart[item.id]
+  }));
 
-  const foodTotalQty = selectedFoodItems.reduce((sum, item) => sum + item.qty, 0);
+  const foodTotalQty = selectedFoodItems.reduce(
+    (sum, item) => sum + item.qty,
+    0
+  );
   const foodSubtotal = selectedFoodItems.reduce(
     (sum, item) => sum + item.lineTotal,
     0
@@ -785,7 +1130,10 @@ export default function Dashboard({
       setFoodError("Add at least one food item to place an order.");
       return;
     }
-    if (foodPayMethod === "Make My Event Wallet" && walletBalance < foodGrandTotal) {
+    if (
+      foodPayMethod === "Make My Event Wallet" &&
+      walletBalance < foodGrandTotal
+    ) {
       setFoodError(`Insufficient Wallet balance (₹${walletBalance}).`);
       return;
     }
@@ -835,7 +1183,8 @@ export default function Dashboard({
       price: Number(newEvent.price),
       offerText: newEvent.offerText.trim(),
       isPopular: false,
-      isUpcoming: true
+      isUpcoming: true,
+      cancelled: false
     });
     setNewEvent({
       title: "",
@@ -847,8 +1196,9 @@ export default function Dashboard({
       price: "",
       offerText: ""
     });
-    setActiveModal(null);
-    showToast("Your event has been published on Make My Event!");
+    showToast(
+      "Your event has been saved to your Create Event records and published."
+    );
   };
 
   const handleSupportSubmit = (e) => {
@@ -927,10 +1277,15 @@ export default function Dashboard({
           />
 
           <input
-            type="date"
+            type={dateInputType}
             className="search-input"
+            placeholder="Date (dd/mm/yyyy)"
             aria-label="Filter future events by date"
             value={selectedEventDate}
+            onFocus={() => setDateInputType("date")}
+            onBlur={() => {
+              if (!selectedEventDate) setDateInputType("text");
+            }}
             onChange={(e) => {
               setSelectedEventDate(e.target.value);
               if (bottomFilter === "upcoming") setBottomFilter("all");
@@ -965,7 +1320,7 @@ export default function Dashboard({
 
       {toast && <div className="toast">{toast}</div>}
 
-      <main className="main-content">
+      <main className="main-content" style={{ paddingBottom: "160px" }}>
         {!isShowingEvents ? (
           <section className="category-home">
             <div className="section-heading">
@@ -1144,41 +1499,64 @@ export default function Dashboard({
                   No future events match your current search, date, or filter.
                 </p>
               ) : (
-                filteredEvents.map((event) => (
-                  <div key={event.id} className="event-card">
-                    <div className="event-card-image-wrap">
-                      <img
-                        src={getCategoryImage(event.category)}
-                        alt={event.category}
-                        className="event-card-img"
-                      />
-                      {event.offerText && (
-                        <span className="offer-badge event-offer-float">
-                          {event.offerText}
-                        </span>
-                      )}
-                    </div>
-                    <div className="event-card-body">
-                      <span className="event-badge">{event.category}</span>
-                      <h3>{event.title}</h3>
-                      <p className="event-meta">
-                        Place: <strong>{event.venue}, {event.city}</strong>
-                      </p>
-                      <p className="event-meta">
-                        Date: <strong>{event.date}</strong> • {event.time || "18:00"}
-                      </p>
-                      <div className="event-card-footer">
-                        <span className="event-price">₹{event.price}</span>
-                        <button
-                          className="btn-primary btn-sm"
-                          onClick={() => handleOpenBooking(event)}
-                        >
-                          Book Now
-                        </button>
+                filteredEvents.map((event) => {
+                  const offerInfo = parseEventOfferDiscount(
+                    event.price,
+                    event.offerText
+                  );
+                  return (
+                    <div key={event.id} className="event-card">
+                      <div className="event-card-image-wrap">
+                        <img
+                          src={getCategoryImage(event.category)}
+                          alt={event.category}
+                          className="event-card-img"
+                        />
+                        {event.offerText && (
+                          <span className="offer-badge event-offer-float">
+                            {event.offerText}
+                          </span>
+                        )}
+                      </div>
+                      <div className="event-card-body">
+                        <span className="event-badge">{event.category}</span>
+                        <h3>{event.title}</h3>
+                        <p className="event-meta">
+                          Place:{" "}
+                          <strong>
+                            {event.venue}, {event.city}
+                          </strong>
+                        </p>
+                        <p className="event-meta">
+                          Date: <strong>{event.date}</strong> •{" "}
+                          {event.time || "18:00"}
+                        </p>
+                        <div className="event-card-footer">
+                          <span className="event-price">
+                            ₹{offerInfo.discountedPrice}
+                            {offerInfo.discountAmount > 0 && (
+                              <small
+                                style={{
+                                  marginLeft: "6px",
+                                  textDecoration: "line-through",
+                                  opacity: 0.7
+                                }}
+                              >
+                                ₹{event.price}
+                              </small>
+                            )}
+                          </span>
+                          <button
+                            className="btn-primary btn-sm"
+                            onClick={() => handleOpenBooking(event)}
+                          >
+                            Book Now
+                          </button>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           </section>
@@ -1192,6 +1570,7 @@ export default function Dashboard({
             setSelectedCategory(null);
             setSearchQuery("");
             setSelectedEventDate("");
+            setDateInputType("text");
             setBottomFilter(bottomFilter === "offers" ? "all" : "offers");
           }}
         >
@@ -1209,6 +1588,7 @@ export default function Dashboard({
             setSelectedCategory(null);
             setSearchQuery("");
             setSelectedEventDate("");
+            setDateInputType("text");
             setBottomFilter(bottomFilter === "popular" ? "all" : "popular");
           }}
         >
@@ -1220,6 +1600,7 @@ export default function Dashboard({
             setSelectedCategory(null);
             setSearchQuery("");
             setSelectedEventDate("");
+            setDateInputType("text");
             setBottomFilter(bottomFilter === "upcoming" ? "all" : "upcoming");
           }}
         >
@@ -1248,7 +1629,8 @@ export default function Dashboard({
             className={`modal-box ${
               activeModal === "tickets" ||
               activeModal === "orderFood" ||
-              activeModal === "records"
+              activeModal === "records" ||
+              activeModal === "createEvent"
                 ? "modal-box-lg"
                 : ""
             }`}
@@ -1260,7 +1642,7 @@ export default function Dashboard({
                 {activeModal === "wallet" && "Make My Event Wallet"}
                 {activeModal === "tickets" &&
                   (activeReceiptTicket ? "Ticket Receipt" : "My Tickets")}
-                {activeModal === "records" && "Cab & Food Booking Records"}
+                {activeModal === "records" && "Cab, Food & Event Records"}
                 {activeModal === "support" && "Customer Support"}
                 {activeModal === "createEvent" && "Create an Event"}
                 {activeModal === "orderFood" && "Order Venue Food"}
@@ -1297,7 +1679,10 @@ export default function Dashboard({
                     <p>
                       <strong>Date of Birth:</strong> {currentUser.dob}
                     </p>
-                    <div className="modal-actions-row" style={{ marginTop: "10px" }}>
+                    <div
+                      className="modal-actions-row"
+                      style={{ marginTop: "10px" }}
+                    >
                       <button
                         type="button"
                         className="btn-primary"
@@ -1331,7 +1716,8 @@ export default function Dashboard({
                         {walletBalance > 0 && (
                           <div className="event-mini-summary">
                             <p>
-                              Current Wallet Balance: <strong>₹{walletBalance}</strong>
+                              Current Wallet Balance:{" "}
+                              <strong>₹{walletBalance}</strong>
                             </p>
                             {!walletRefundInitiated ? (
                               <button
@@ -1344,8 +1730,9 @@ export default function Dashboard({
                             ) : (
                               <p>
                                 Refund of <strong>₹{walletBalance}</strong>{" "}
-                                will be initiated within <strong>4 working days</strong>{" "}
-                                to your <strong>Bank account</strong> through your{" "}
+                                will be initiated within{" "}
+                                <strong>4 working days</strong> to your{" "}
+                                <strong>Bank account</strong> through your{" "}
                                 <strong>original payment gateway</strong>.
                               </p>
                             )}
@@ -1640,6 +2027,7 @@ export default function Dashboard({
                           role="button"
                           tabIndex={0}
                           className={`my-ticket-row status-row-${status}`}
+                          style={{ flexWrap: "wrap", gap: "10px" }}
                           onClick={() => setSelectedTicketReceipt(ticket)}
                           onKeyDown={(e) => {
                             if (e.key === "Enter" || e.key === " ") {
@@ -1648,7 +2036,10 @@ export default function Dashboard({
                             }
                           }}
                         >
-                          <div className="my-ticket-main">
+                          <div
+                            className="my-ticket-main"
+                            style={{ flex: "1 1 220px", minWidth: 0 }}
+                          >
                             <strong>{ticket.eventTitle}</strong>
                             <span>
                               {ticket.date} • {ticket.time} | {ticket.city}
@@ -1658,7 +2049,10 @@ export default function Dashboard({
                             </span>
                             {renderTicketComplaintsBlock(ticket)}
                           </div>
-                          <div className="my-ticket-right">
+                          <div
+                            className="my-ticket-right"
+                            style={{ flexShrink: 0 }}
+                          >
                             <span className={`status-badge status-${status}`}>
                               {status.toUpperCase()}
                             </span>
@@ -1699,7 +2093,10 @@ export default function Dashboard({
             {activeModal === "records" && (
               <div className="modal-body auth-subform">
                 {!currentUser ? (
-                  <p>Please log in to view your cab and food records.</p>
+                  <p>
+                    Please log in to view your cab, food, and created event
+                    records.
+                  </p>
                 ) : (
                   <>
                     <div className="records-tabs">
@@ -1712,6 +2109,7 @@ export default function Dashboard({
                           setRecordsTab("cab");
                           setSelectedCabRecordId(null);
                           setSelectedFoodRecordId(null);
+                          setSelectedCreatedEventId(null);
                         }}
                       >
                         Cab Booking Records ({cabBookings.length})
@@ -1725,24 +2123,27 @@ export default function Dashboard({
                           setRecordsTab("food");
                           setSelectedCabRecordId(null);
                           setSelectedFoodRecordId(null);
+                          setSelectedCreatedEventId(null);
                         }}
                       >
                         Food Order Records ({foodOrders.length})
                       </button>
+                      <button
+                        type="button"
+                        className={`records-tab-btn ${
+                          recordsTab === "createdEvents" ? "active" : ""
+                        }`}
+                        onClick={() => {
+                          setRecordsTab("createdEvents");
+                          setSelectedCabRecordId(null);
+                          setSelectedFoodRecordId(null);
+                          setSelectedCreatedEventId(null);
+                        }}
+                      >
+                        Created Events ({myCreatedEvents.length})
+                      </button>
                     </div>
 
-                    {(() => {
-                       const tabType = recordsTab === "cab" ? "CAB_BOOKED" : "FOOD_ORDERED";
-         const latestTabActivity = activityLog.find((item) => item.type === tabType);
-  return latestTabActivity ? (
-    <div className="event-mini-summary">
-      <p>
-        Latest {recordsTab === "cab" ? "Cab" : "Food"} Activity:{" "}
-        <strong>{latestTabActivity.summary}</strong>
-      </p>
-    </div>
-  ) : null;
-})()}
                     {recordsTab === "cab" && (
                       <>
                         {selectedCabRecord ? (
@@ -1854,7 +2255,9 @@ export default function Dashboard({
                                     </div>
                                     <div className="bill-row bill-grand-total">
                                       <span>Total Fare</span>
-                                      <span>₹{selectedCabRecord.totalFare}</span>
+                                      <span>
+                                        ₹{selectedCabRecord.totalFare}
+                                      </span>
                                     </div>
                                   </div>
 
@@ -1904,8 +2307,8 @@ export default function Dashboard({
                                       {cab.vehicleType} ({cab.vehicleClass})
                                     </span>
                                     <span>
-                                      {cab.tripDate} at {cab.tripTime} • Total: ₹
-                                      {cab.totalFare}
+                                      {cab.tripDate} at {cab.tripTime} • Total:
+                                      ₹{cab.totalFare}
                                     </span>
                                   </div>
                                   <div className="my-ticket-right">
@@ -1978,7 +2381,9 @@ export default function Dashboard({
                                   <div className="receipt-meta-grid">
                                     <div>
                                       <span className="meta-label">Bill ID</span>
-                                      <strong>{selectedFoodRecord.billId}</strong>
+                                      <strong>
+                                        {selectedFoodRecord.billId}
+                                      </strong>
                                     </div>
                                     <div>
                                       <span className="meta-label">
@@ -2027,15 +2432,17 @@ export default function Dashboard({
                                     {selectedFoodRecord.items.map((item) => (
                                       <div key={item.id} className="bill-row">
                                         <span>
-                                          {item.name} × {item.qty} (₹{item.price}{" "}
-                                          each)
+                                          {item.name} × {item.qty} (₹
+                                          {item.price} each)
                                         </span>
                                         <span>₹{item.lineTotal}</span>
                                       </div>
                                     ))}
                                     <div className="bill-row">
                                       <span>Subtotal</span>
-                                      <span>₹{selectedFoodRecord.subtotal}</span>
+                                      <span>
+                                        ₹{selectedFoodRecord.subtotal}
+                                      </span>
                                     </div>
                                     <div className="bill-row">
                                       <span>GST (5%)</span>
@@ -2084,8 +2491,8 @@ export default function Dashboard({
                                     <strong>{ord.eventTitle}</strong>
                                     <span>
                                       {totalQty}{" "}
-                                      {totalQty === 1 ? "Item" : "Items"} • Total:
-                                      ₹{ord.grandTotal}
+                                      {totalQty === 1 ? "Item" : "Items"} •
+                                      Total: ₹{ord.grandTotal}
                                     </span>
                                     <span>
                                       {ord.orderedDate
@@ -2105,6 +2512,21 @@ export default function Dashboard({
                               );
                             })}
                           </div>
+                        )}
+                      </>
+                    )}
+
+                    {recordsTab === "createdEvents" && (
+                      <>
+                        {selectedCreatedEvent ? (
+                          renderCreatedEventDetail(selectedCreatedEvent)
+                        ) : myCreatedEvents.length === 0 ? (
+                          <p className="empty-state">
+                            You have created 0 events so far. Open Create an
+                            Event from the menu to host one.
+                          </p>
+                        ) : (
+                          renderCreatedEventsList()
                         )}
                       </>
                     )}
@@ -2150,98 +2572,117 @@ export default function Dashboard({
             )}
 
             {activeModal === "createEvent" && (
-              <form
-                className="modal-body auth-subform"
-                onSubmit={handleCreateEventSubmit}
-              >
+              <div className="modal-body auth-subform">
                 {!currentUser ? (
                   <p>Please log in first to create an event.</p>
+                ) : selectedCreatedEvent ? (
+                  renderCreatedEventDetail(selectedCreatedEvent)
                 ) : (
                   <>
-                    <input
-                      type="text"
-                      placeholder="Event Name"
-                      value={newEvent.title}
-                      onChange={(e) =>
-                        setNewEvent({ ...newEvent, title: e.target.value })
-                      }
-                      required
-                    />
-                    <select
-                      value={newEvent.category}
-                      onChange={(e) =>
-                        setNewEvent({ ...newEvent, category: e.target.value })
-                      }
+                    <form
+                      className="auth-subform"
+                      onSubmit={handleCreateEventSubmit}
                     >
-                      {EVENT_CATEGORIES.map((cat) => (
-                        <option key={cat.name} value={cat.name}>
-                          {cat.name}
-                        </option>
-                      ))}
-                    </select>
-                    <select
-                      value={newEvent.city}
-                      onChange={(e) =>
-                        setNewEvent({ ...newEvent, city: e.target.value })
-                      }
-                    >
-                      {INDIAN_CITIES.map((city) => (
-                        <option key={city} value={city}>
-                          {city}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      type="text"
-                      placeholder="Venue Name"
-                      value={newEvent.venue}
-                      onChange={(e) =>
-                        setNewEvent({ ...newEvent, venue: e.target.value })
-                      }
-                      required
-                    />
-                    <div className="form-row-2">
                       <input
-                        type="date"
-                        value={newEvent.date}
+                        type="text"
+                        placeholder="Event Name"
+                        value={newEvent.title}
                         onChange={(e) =>
-                          setNewEvent({ ...newEvent, date: e.target.value })
+                          setNewEvent({ ...newEvent, title: e.target.value })
+                        }
+                        required
+                      />
+                      <select
+                        value={newEvent.category}
+                        onChange={(e) =>
+                          setNewEvent({ ...newEvent, category: e.target.value })
+                        }
+                      >
+                        {EVENT_CATEGORIES.map((cat) => (
+                          <option key={cat.name} value={cat.name}>
+                            {cat.name}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        value={newEvent.city}
+                        onChange={(e) =>
+                          setNewEvent({ ...newEvent, city: e.target.value })
+                        }
+                      >
+                        {INDIAN_CITIES.map((city) => (
+                          <option key={city} value={city}>
+                            {city}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="text"
+                        placeholder="Venue Name"
+                        value={newEvent.venue}
+                        onChange={(e) =>
+                          setNewEvent({ ...newEvent, venue: e.target.value })
+                        }
+                        required
+                      />
+                      <div className="form-row-2">
+                        <input
+                          type="date"
+                          value={newEvent.date}
+                          onChange={(e) =>
+                            setNewEvent({ ...newEvent, date: e.target.value })
+                          }
+                          required
+                        />
+                        <input
+                          type="time"
+                          value={newEvent.time}
+                          onChange={(e) =>
+                            setNewEvent({ ...newEvent, time: e.target.value })
+                          }
+                          required
+                        />
+                      </div>
+                      <input
+                        type="number"
+                        placeholder="Ticket Price (₹)"
+                        min="0"
+                        value={newEvent.price}
+                        onChange={(e) =>
+                          setNewEvent({ ...newEvent, price: e.target.value })
                         }
                         required
                       />
                       <input
-                        type="time"
-                        value={newEvent.time}
+                        type="text"
+                        placeholder="Offer / Coupon (Optional, e.g. 15% OFF or COUPON SAVE200)"
+                        value={newEvent.offerText}
                         onChange={(e) =>
-                          setNewEvent({ ...newEvent, time: e.target.value })
+                          setNewEvent({
+                            ...newEvent,
+                            offerText: e.target.value
+                          })
                         }
-                        required
                       />
+                      <button type="submit" className="btn-primary">
+                        Publish & Save Event Record
+                      </button>
+                    </form>
+
+                    <div style={{ marginTop: "16px" }}>
+                      <h4>Your Created Events ({myCreatedEvents.length})</h4>
+                      {myCreatedEvents.length === 0 ? (
+                        <p className="empty-state">
+                          No events created by you yet. Fill the form above to
+                          save a new event record here.
+                        </p>
+                      ) : (
+                        renderCreatedEventsList()
+                      )}
                     </div>
-                    <input
-                      type="number"
-                      placeholder="Ticket Price (₹)"
-                      min="0"
-                      value={newEvent.price}
-                      onChange={(e) =>
-                        setNewEvent({ ...newEvent, price: e.target.value })
-                      }
-                      required
-                    />
-                    <input
-                      type="text"
-                      placeholder="Offer Label (Optional, e.g. 15% OFF)"
-                      value={newEvent.offerText}
-                      onChange={(e) =>
-                        setNewEvent({ ...newEvent, offerText: e.target.value })
-                      }
-                    />
-                    <button type="submit" className="btn-primary">
-                      Publish Event
-                    </button>
                   </>
                 )}
-              </form>
+              </div>
             )}
 
             {activeModal === "orderFood" && (
@@ -2500,7 +2941,8 @@ export default function Dashboard({
                     <div>
                       <span className="meta-label">Date & Time</span>
                       <strong>
-                        {latestCabReceipt.tripDate} at {latestCabReceipt.tripTime}
+                        {latestCabReceipt.tripDate} at{" "}
+                        {latestCabReceipt.tripTime}
                       </strong>
                     </div>
                   </div>
@@ -2641,7 +3083,9 @@ export default function Dashboard({
                               {cab.seats} • {cab.eta}
                             </p>
                           </div>
-                          <strong className="cab-base-price">₹{cab.fare}</strong>
+                          <strong className="cab-base-price">
+                            ₹{cab.fare}
+                          </strong>
                         </button>
                       ))}
                     </div>

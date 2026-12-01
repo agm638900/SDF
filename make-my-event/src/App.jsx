@@ -222,17 +222,22 @@ function AdminDashboard({
   const [filterType, setFilterType] = useState("ALL");
   const [searchTerm, setSearchTerm] = useState("");
   const [expandedLogId, setExpandedLogId] = useState(null);
+  const [showSolvedComplaints, setShowSolvedComplaints] = useState(false);
   const [adminReplyById, setAdminReplyById] = useState({});
   const [compAmountById, setCompAmountById] = useState({});
   const [resNoteById, setResNoteById] = useState({});
 
-  const customerUsers = users.filter((u) => u.userId !== "admin");
+  const liveRegisteredUsers = users.filter((u) => u.userId !== "admin");
+  const liveUsersCount = liveRegisteredUsers.length;
   const bookingLogs = activityLog.filter((item) =>
     ["EVENT_BOOKED", "CAB_BOOKED", "FOOD_ORDERED"].includes(item.type)
   );
-  const openComplaintsCount = supportTickets.filter(
+  const unsolvedComplaints = supportTickets.filter(
     (t) => t.status !== "RESOLVED"
-  ).length;
+  );
+  const solvedComplaints = supportTickets.filter(
+    (t) => t.status === "RESOLVED"
+  );
   const totalRevenue = bookingLogs.reduce(
     (sum, item) => sum + Number(item.amount || 0),
     0
@@ -251,23 +256,155 @@ function AdminDashboard({
     return matchesType && matchesQuery;
   });
 
+  const renderComplaintCard = (st, isSolvedSection) => (
+    <div
+      key={st.id}
+      style={{ background: "#0f172a", padding: "14px", borderRadius: "10px", border: "1px solid #334155" }}
+    >
+      <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: "8px", marginBottom: "6px" }}>
+        <div>
+          <strong style={{ fontSize: "1rem" }}>{st.subject}</strong>{" "}
+          <span style={{ color: "#38bdf8", fontSize: "0.85rem" }}>
+            • {st.fullName} (@{st.userId}, {st.mobile})
+          </span>
+          {st.bookingRef && (
+            <span style={{ color: "#facc15", fontSize: "0.82rem", marginLeft: "8px", fontWeight: 700 }}>
+              [Ticket: {st.bookingRef}]
+            </span>
+          )}
+        </div>
+        <span
+          style={{
+            padding: "3px 10px",
+            borderRadius: "999px",
+            fontSize: "0.75rem",
+            fontWeight: 700,
+            background: st.status === "RESOLVED" ? "#166534" : "#991b1b"
+          }}
+        >
+          {st.status}
+        </span>
+      </div>
+
+      {st.resolutionNote && (
+        <div style={{ background: "#052e16", border: "1px solid #16a34a", padding: "8px", borderRadius: "6px", fontSize: "0.85rem", marginBottom: "8px", color: "#bbf7d0" }}>
+          Rectified: {st.resolutionNote} (Refund: ₹{Number(st.refundAmount || 0)})
+        </div>
+      )}
+
+      <div style={{ display: "flex", flexDirection: "column", gap: "6px", marginBottom: "10px" }}>
+        {(st.messages || []).map((m, i) => (
+          <div
+            key={i}
+            style={{
+              background: m.sender === "admin" ? "#1e3a8a" : "#1e293b",
+              padding: "7px 10px",
+              borderRadius: "8px",
+              fontSize: "0.88rem"
+            }}
+          >
+            <strong style={{ color: "#38bdf8" }}>
+              {m.sender === "admin" ? "Admin" : st.fullName}
+            </strong>{" "}
+            <span style={{ color: "#94a3b8", fontSize: "0.76rem" }}>
+              ({m.time})
+            </span>
+            : {m.text}
+          </div>
+        ))}
+      </div>
+
+      {!isSolvedSection && (
+        <>
+          <div style={{ display: "flex", gap: "8px", marginBottom: "10px", flexWrap: "wrap" }}>
+            <input
+              type="text"
+              placeholder="Write message to user..."
+              value={adminReplyById[st.id] || ""}
+              onChange={(e) =>
+                setAdminReplyById((prev) => ({ ...prev, [st.id]: e.target.value }))
+              }
+              style={{ flex: 1, minWidth: "220px", padding: "8px 10px", borderRadius: "8px", border: "1px solid #475569", background: "#1e293b", color: "#f8fafc" }}
+            />
+            <button
+              onClick={() => {
+                const txt = (adminReplyById[st.id] || "").trim();
+                if (!txt) return;
+                onReplySupportTicket(st.id, "admin", txt);
+                setAdminReplyById((prev) => ({ ...prev, [st.id]: "" }));
+              }}
+              style={{ padding: "8px 14px", borderRadius: "8px", border: "none", background: "#2563eb", color: "#fff", cursor: "pointer", fontWeight: 600 }}
+            >
+              Send Reply
+            </button>
+          </div>
+
+          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", borderTop: "1px solid #1e293b", paddingTop: "10px" }}>
+            <input
+              type="number"
+              min="0"
+              placeholder="Wallet Refund/Credit ₹"
+              value={compAmountById[st.id] || ""}
+              onChange={(e) =>
+                setCompAmountById((prev) => ({ ...prev, [st.id]: e.target.value }))
+              }
+              style={{ width: "170px", padding: "7px 10px", borderRadius: "8px", border: "1px solid #475569", background: "#1e293b", color: "#f8fafc" }}
+            />
+            <input
+              type="text"
+              placeholder="Rectification note (e.g. Refunded ₹1629 to wallet)"
+              value={resNoteById[st.id] || ""}
+              onChange={(e) =>
+                setResNoteById((prev) => ({ ...prev, [st.id]: e.target.value }))
+              }
+              style={{ flex: 1, minWidth: "220px", padding: "7px 10px", borderRadius: "8px", border: "1px solid #475569", background: "#1e293b", color: "#f8fafc" }}
+            />
+            <button
+              onClick={() => {
+                const credit = Number(compAmountById[st.id] || 0);
+                const note =
+                  (resNoteById[st.id] || "").trim() ||
+                  "Ticket issue verified and rectified by Admin.";
+                onRectifySupportTicket(st.id, credit, note);
+              }}
+              style={{ padding: "7px 14px", borderRadius: "8px", border: "none", background: "#16a34a", color: "#fff", cursor: "pointer", fontWeight: 600 }}
+            >
+              Rectify & Mark Resolved
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+
   return (
     <div style={{ maxWidth: "1100px", margin: "0 auto", padding: "24px 16px", color: "#f8fafc" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px", marginBottom: "24px", borderBottom: "1px solid #334155", paddingBottom: "16px" }}>
         <div>
           <h1 style={{ margin: 0, fontSize: "1.6rem" }}>Make My Event — Admin Control Panel</h1>
           <p style={{ margin: "4px 0 0", color: "#94a3b8", fontSize: "0.9rem" }}>
-            Live user accounts, bookings, ticket complaints chat & wallet refund rectification
+            Live registered users: {liveUsersCount} • Unsolved complaints: {unsolvedComplaints.length} • Solved & refunded complaints: {solvedComplaints.length}
           </p>
         </div>
-        <div style={{ display: "flex", gap: "10px" }}>
+        <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
           <button
+            type="button"
+            onClick={() => setShowSolvedComplaints((prev) => !prev)}
+            style={{ padding: "8px 16px", borderRadius: "8px", border: "1px solid #16a34a", background: showSolvedComplaints ? "#166534" : "#14532d", color: "#fff", cursor: "pointer", fontWeight: 600 }}
+          >
+            {showSolvedComplaints
+              ? `Hide Solved & Refunded (${solvedComplaints.length})`
+              : `Solved & Refunded Complaints (${solvedComplaints.length})`}
+          </button>
+          <button
+            type="button"
             onClick={onRefresh}
             style={{ padding: "8px 16px", borderRadius: "8px", border: "1px solid #3b82f6", background: "#1e3a8a", color: "#fff", cursor: "pointer", fontWeight: 600 }}
           >
             Refresh Cloud Data
           </button>
           <button
+            type="button"
             onClick={onLogout}
             style={{ padding: "8px 16px", borderRadius: "8px", border: "1px solid #ef4444", background: "#7f1d1d", color: "#fff", cursor: "pointer", fontWeight: 600 }}
           >
@@ -279,9 +416,9 @@ function AdminDashboard({
       {/* Summary Metrics */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "16px", marginBottom: "28px" }}>
         <div style={{ background: "#1e293b", padding: "18px", borderRadius: "12px", border: "1px solid #334155" }}>
-          <div style={{ color: "#94a3b8", fontSize: "0.85rem" }}>Total Registered Users</div>
+          <div style={{ color: "#94a3b8", fontSize: "0.85rem" }}>Live Created User Accounts</div>
           <div style={{ fontSize: "2rem", fontWeight: 700, marginTop: "6px", color: "#38bdf8" }}>
-            {customerUsers.length}
+            {liveUsersCount}
           </div>
         </div>
         <div style={{ background: "#1e293b", padding: "18px", borderRadius: "12px", border: "1px solid #334155" }}>
@@ -291,9 +428,9 @@ function AdminDashboard({
           </div>
         </div>
         <div style={{ background: "#1e293b", padding: "18px", borderRadius: "12px", border: "1px solid #334155" }}>
-          <div style={{ color: "#94a3b8", fontSize: "0.85rem" }}>Open Ticket Complaints</div>
+          <div style={{ color: "#94a3b8", fontSize: "0.85rem" }}>Unsolved Complaints</div>
           <div style={{ fontSize: "2rem", fontWeight: 700, marginTop: "6px", color: "#f87171" }}>
-            {openComplaintsCount}
+            {unsolvedComplaints.length}
           </div>
         </div>
         <div style={{ background: "#1e293b", padding: "18px", borderRadius: "12px", border: "1px solid #334155" }}>
@@ -304,141 +441,51 @@ function AdminDashboard({
         </div>
       </div>
 
-      {/* Ticket Complaints, Chat & Rectification */}
+      {/* Unsolved Complaints Only */}
       <div style={{ background: "#1e293b", padding: "20px", borderRadius: "12px", border: "1px solid #334155", marginBottom: "28px" }}>
-        <h2 style={{ marginTop: 0, fontSize: "1.2rem" }}>
-          Booked Ticket Complaints, Live Chat & Rectification ({supportTickets.length})
-        </h2>
-        {supportTickets.length === 0 ? (
-          <p style={{ color: "#94a3b8" }}>No complaints filed on any booked ticket yet.</p>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px", marginBottom: "12px" }}>
+          <h2 style={{ margin: 0, fontSize: "1.2rem" }}>
+            Unsolved Complaints & Live Chat ({unsolvedComplaints.length})
+          </h2>
+          <button
+            type="button"
+            onClick={() => setShowSolvedComplaints((prev) => !prev)}
+            style={{ padding: "7px 14px", borderRadius: "8px", border: "1px solid #22c55e", background: "#14532d", color: "#fff", cursor: "pointer", fontWeight: 600, fontSize: "0.85rem" }}
+          >
+            {showSolvedComplaints
+              ? `Hide Solved & Refunded Complaints (${solvedComplaints.length})`
+              : `Solved & Refunded Complaints (${solvedComplaints.length})`}
+          </button>
+        </div>
+        {unsolvedComplaints.length === 0 ? (
+          <p style={{ color: "#94a3b8", margin: 0 }}>No unsolved complaints pending right now.</p>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
-            {supportTickets.map((st) => (
-              <div
-                key={st.id}
-                style={{ background: "#0f172a", padding: "14px", borderRadius: "10px", border: "1px solid #334155" }}
-              >
-                <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: "8px", marginBottom: "6px" }}>
-                  <div>
-                    <strong style={{ fontSize: "1rem" }}>{st.subject}</strong>{" "}
-                    <span style={{ color: "#38bdf8", fontSize: "0.85rem" }}>
-                      • {st.fullName} (@{st.userId}, {st.mobile})
-                    </span>
-                    {st.bookingRef && (
-                      <span style={{ color: "#facc15", fontSize: "0.82rem", marginLeft: "8px", fontWeight: 700 }}>
-                        [Ticket: {st.bookingRef}]
-                      </span>
-                    )}
-                  </div>
-                  <span
-                    style={{
-                      padding: "3px 10px",
-                      borderRadius: "999px",
-                      fontSize: "0.75rem",
-                      fontWeight: 700,
-                      background: st.status === "RESOLVED" ? "#166534" : "#991b1b"
-                    }}
-                  >
-                    {st.status}
-                  </span>
-                </div>
-
-                {st.resolutionNote && (
-                  <div style={{ background: "#052e16", border: "1px solid #16a34a", padding: "8px", borderRadius: "6px", fontSize: "0.85rem", marginBottom: "8px", color: "#bbf7d0" }}>
-                    Rectified: {st.resolutionNote}
-                  </div>
-                )}
-
-                <div style={{ display: "flex", flexDirection: "column", gap: "6px", marginBottom: "10px" }}>
-                  {(st.messages || []).map((m, i) => (
-                    <div
-                      key={i}
-                      style={{
-                        background: m.sender === "admin" ? "#1e3a8a" : "#1e293b",
-                        padding: "7px 10px",
-                        borderRadius: "8px",
-                        fontSize: "0.88rem"
-                      }}
-                    >
-                      <strong style={{ color: "#38bdf8" }}>
-                        {m.sender === "admin" ? "Admin" : st.fullName}
-                      </strong>{" "}
-                      <span style={{ color: "#94a3b8", fontSize: "0.76rem" }}>
-                        ({m.time})
-                      </span>
-                      : {m.text}
-                    </div>
-                  ))}
-                </div>
-
-                <div style={{ display: "flex", gap: "8px", marginBottom: "10px", flexWrap: "wrap" }}>
-                  <input
-                    type="text"
-                    placeholder="Write message to user..."
-                    value={adminReplyById[st.id] || ""}
-                    onChange={(e) =>
-                      setAdminReplyById((prev) => ({ ...prev, [st.id]: e.target.value }))
-                    }
-                    style={{ flex: 1, minWidth: "220px", padding: "8px 10px", borderRadius: "8px", border: "1px solid #475569", background: "#1e293b", color: "#f8fafc" }}
-                  />
-                  <button
-                    onClick={() => {
-                      const txt = (adminReplyById[st.id] || "").trim();
-                      if (!txt) return;
-                      onReplySupportTicket(st.id, "admin", txt);
-                      setAdminReplyById((prev) => ({ ...prev, [st.id]: "" }));
-                    }}
-                    style={{ padding: "8px 14px", borderRadius: "8px", border: "none", background: "#2563eb", color: "#fff", cursor: "pointer", fontWeight: 600 }}
-                  >
-                    Send Reply
-                  </button>
-                </div>
-
-                {st.status !== "RESOLVED" && (
-                  <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", borderTop: "1px solid #1e293b", paddingTop: "10px" }}>
-                    <input
-                      type="number"
-                      min="0"
-                      placeholder="Wallet Refund/Credit ₹"
-                      value={compAmountById[st.id] || ""}
-                      onChange={(e) =>
-                        setCompAmountById((prev) => ({ ...prev, [st.id]: e.target.value }))
-                      }
-                      style={{ width: "170px", padding: "7px 10px", borderRadius: "8px", border: "1px solid #475569", background: "#1e293b", color: "#f8fafc" }}
-                    />
-                    <input
-                      type="text"
-                      placeholder="Rectification note (e.g. Refunded ₹1629 to wallet)"
-                      value={resNoteById[st.id] || ""}
-                      onChange={(e) =>
-                        setResNoteById((prev) => ({ ...prev, [st.id]: e.target.value }))
-                      }
-                      style={{ flex: 1, minWidth: "220px", padding: "7px 10px", borderRadius: "8px", border: "1px solid #475569", background: "#1e293b", color: "#f8fafc" }}
-                    />
-                    <button
-                      onClick={() => {
-                        const credit = Number(compAmountById[st.id] || 0);
-                        const note =
-                          (resNoteById[st.id] || "").trim() ||
-                          "Ticket issue verified and rectified by Admin.";
-                        onRectifySupportTicket(st.id, credit, note);
-                      }}
-                      style={{ padding: "7px 14px", borderRadius: "8px", border: "none", background: "#16a34a", color: "#fff", cursor: "pointer", fontWeight: 600 }}
-                    >
-                      Rectify & Mark Resolved
-                    </button>
-                  </div>
-                )}
-              </div>
-            ))}
+            {unsolvedComplaints.map((st) => renderComplaintCard(st, false))}
           </div>
         )}
       </div>
 
+      {/* Solved & Refunded Complaints Moved Behind Button */}
+      {showSolvedComplaints && (
+        <div style={{ background: "#1e293b", padding: "20px", borderRadius: "12px", border: "1px solid #334155", marginBottom: "28px" }}>
+          <h2 style={{ marginTop: 0, fontSize: "1.2rem" }}>
+            Solved & Refunded Complaints ({solvedComplaints.length})
+          </h2>
+          {solvedComplaints.length === 0 ? (
+            <p style={{ color: "#94a3b8" }}>No solved or refunded complaints yet.</p>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+              {solvedComplaints.map((st) => renderComplaintCard(st, true))}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Registered Users Table */}
       <div style={{ background: "#1e293b", padding: "20px", borderRadius: "12px", border: "1px solid #334155", marginBottom: "28px", overflowX: "auto" }}>
         <h2 style={{ marginTop: 0, fontSize: "1.2rem" }}>
-          Registered User Accounts ({customerUsers.length})
+          Live Registered User Accounts ({liveUsersCount})
         </h2>
         <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left", fontSize: "0.92rem" }}>
           <thead>
@@ -452,7 +499,7 @@ function AdminDashboard({
             </tr>
           </thead>
           <tbody>
-            {customerUsers.map((u, idx) => (
+            {liveRegisteredUsers.map((u, idx) => (
               <tr key={u.userId} style={{ borderBottom: "1px solid #0f172a" }}>
                 <td style={{ padding: "10px 8px", color: "#94a3b8" }}>{idx + 1}</td>
                 <td style={{ padding: "10px 8px", fontWeight: 600 }}>{u.fullName}</td>
@@ -466,21 +513,21 @@ function AdminDashboard({
         </table>
       </div>
 
-      {/* All Bookings & Activities Feed */}
+      {/* All Bookings, Created Events & User Activities Feed */}
       <div style={{ background: "#1e293b", padding: "20px", borderRadius: "12px", border: "1px solid #334155" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px", marginBottom: "16px" }}>
           <h2 style={{ margin: 0, fontSize: "1.2rem" }}>
-            All Bookings & User Activities ({filteredLogs.length})
+            All Bookings, Created Events & User Activities ({filteredLogs.length})
           </h2>
           <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
             <input
               type="text"
-              placeholder="Search name, ID, mobile, ticket..."
+              placeholder="Search name, ID, mobile, event..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               style={{ padding: "7px 12px", borderRadius: "8px", border: "1px solid #475569", background: "#0f172a", color: "#f8fafc" }}
             />
-            {["ALL", "EVENT_BOOKED", "CAB_BOOKED", "FOOD_ORDERED", "ISSUE_RECTIFIED", "SUPPORT_TICKET_RAISED", "USER_REGISTERED"].map((type) => (
+            {["ALL", "EVENT_CREATED", "EVENT_CANCELLED", "EVENT_BOOKED", "CAB_BOOKED", "FOOD_ORDERED", "ISSUE_RECTIFIED", "SUPPORT_TICKET_RAISED", "USER_REGISTERED"].map((type) => (
               <button
                 key={type}
                 onClick={() => setFilterType(type)}
@@ -612,17 +659,32 @@ function AdminDashboard({
                         )}
                         {item.eventTitle && (
                           <div>
-                            <strong>Event:</strong> {item.eventTitle}
+                            <strong>Event Name:</strong> {item.eventTitle}
+                          </div>
+                        )}
+                        {item.category && (
+                          <div>
+                            <strong>Category:</strong> {item.category}
                           </div>
                         )}
                         {item.venue && (
                           <div>
-                            <strong>Venue:</strong> {item.venue}
+                            <strong>Venue & City:</strong> {item.venue}
                           </div>
                         )}
                         {item.dateTime && (
                           <div>
                             <strong>Event Date & Time:</strong> {item.dateTime}
+                          </div>
+                        )}
+                        {item.price !== undefined && (
+                          <div>
+                            <strong>Ticket Price:</strong> ₹{item.price}
+                          </div>
+                        )}
+                        {item.offerText && (
+                          <div>
+                            <strong>Offer:</strong> {item.offerText}
                           </div>
                         )}
                         {item.seats && (
@@ -1485,7 +1547,70 @@ export default function App() {
   };
 
   const handleCreateEvent = (event) => {
-    setCustomEvents((prev) => [event, ...prev]);
+    const creator = currentUser || {
+      userId: "guest",
+      fullName: "Guest User",
+      mobile: "—",
+      email: "—"
+    };
+    const enrichedEvent = {
+      ...event,
+      createdByUserId: creator.userId,
+      createdByName: creator.fullName,
+      createdByMobile: creator.mobile,
+      createdByEmail: creator.email,
+      createdAt: new Date().toLocaleString("en-IN")
+    };
+
+    setCustomEvents((prev) => [enrichedEvent, ...prev]);
+
+    recordActivity({
+      type: "EVENT_CREATED",
+      eventId: enrichedEvent.id,
+      userId: creator.userId,
+      fullName: creator.fullName,
+      mobile: creator.mobile,
+      email: creator.email,
+      eventTitle: enrichedEvent.title,
+      category: enrichedEvent.category,
+      city: enrichedEvent.city,
+      venue: `${enrichedEvent.venue}, ${enrichedEvent.city}`,
+      date: enrichedEvent.date,
+      time: enrichedEvent.time || "18:00",
+      dateTime: `${enrichedEvent.date} at ${enrichedEvent.time || "18:00"}`,
+      price: enrichedEvent.price,
+      offerText: enrichedEvent.offerText || "",
+      summary: `Event "${enrichedEvent.title}" (${enrichedEvent.category}) created by ${creator.fullName} (@${creator.userId}, Mobile: ${creator.mobile}, Email: ${creator.email}) at ${enrichedEvent.venue}, ${enrichedEvent.city} on ${enrichedEvent.date} at ${enrichedEvent.time || "18:00"} for ₹${enrichedEvent.price}.`
+    });
+  };
+
+  const handleCancelCreatedEvent = (eventId) => {
+    const target = customEvents.find((ev) => String(ev.id) === String(eventId));
+    if (!target || target.cancelled) return;
+
+    setCustomEvents((prev) =>
+      prev.map((ev) =>
+        String(ev.id) === String(eventId)
+          ? { ...ev, cancelled: true, status: "cancelled" }
+          : ev
+      )
+    );
+
+    recordActivity({
+      type: "EVENT_CANCELLED",
+      eventId: target.id,
+      userId: target.createdByUserId || currentUser?.userId || "user",
+      fullName: target.createdByName || currentUser?.fullName || "User",
+      mobile: target.createdByMobile || currentUser?.mobile || "—",
+      email: target.createdByEmail || currentUser?.email || "—",
+      eventTitle: target.title,
+      category: target.category,
+      venue: `${target.venue}, ${target.city}`,
+      dateTime: `${target.date} at ${target.time || "18:00"}`,
+      summary: `Created event "${target.title}" (${target.id}) marked as CANCELLED by ${
+        target.createdByName || currentUser?.fullName || "User"
+      } (@${target.createdByUserId || currentUser?.userId || "user"}).`
+    });
   };
 
   const handleDeleteAccount = async () => {
@@ -1577,48 +1702,23 @@ export default function App() {
         onUpdateProfile={handleUpdateProfile}
         onCompleteFoodOrder={handleCompleteFoodOrder}
         onCreateEvent={handleCreateEvent}
+        onCancelCreatedEvent={handleCancelCreatedEvent}
         onDeleteAccount={handleDeleteAccount}
         onLogout={handleLogout}
       />
 
       {currentUser && (
-        <>
-          <button
-            type="button"
-            onClick={() => {
-              fetchCloudData();
-              setIsSupportOpen(true);
-            }}
-            style={{
-              position: "fixed",
-              bottom: "84px",
-              right: "20px",
-              zIndex: 900,
-              padding: "10px 16px",
-              borderRadius: "999px",
-              border: "none",
-              background: "#2563eb",
-              color: "#fff",
-              fontWeight: 700,
-              boxShadow: "0 10px 25px rgba(37, 99, 235, 0.45)",
-              cursor: "pointer"
-            }}
-          >
-            Help & Support Chat
-          </button>
-
-          <SupportModal
-            isOpen={isSupportOpen}
-            onClose={() => setIsSupportOpen(false)}
-            currentUser={currentUser}
-            tickets={currentTickets}
-            cabBookings={currentCabBookings}
-            foodOrders={currentFoodOrders}
-            supportTickets={supportTickets}
-            onCreateSupportTicket={handleCreateSupportTicket}
-            onReplySupportTicket={handleReplySupportTicket}
-          />
-        </>
+        <SupportModal
+          isOpen={isSupportOpen}
+          onClose={() => setIsSupportOpen(false)}
+          currentUser={currentUser}
+          tickets={currentTickets}
+          cabBookings={currentCabBookings}
+          foodOrders={currentFoodOrders}
+          supportTickets={supportTickets}
+          onCreateSupportTicket={handleCreateSupportTicket}
+          onReplySupportTicket={handleReplySupportTicket}
+        />
       )}
     </>
   );
