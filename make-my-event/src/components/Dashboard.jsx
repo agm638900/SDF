@@ -329,6 +329,15 @@ export default function Dashboard({
     locallyCancelledEventIds.includes(String(ev.id)) ||
     cancelledEventIdsFromLogs.has(String(ev.id));
 
+   const normalizeVenueKey = (venueStr = "", cityStr = "") => {
+    let v = String(venueStr || "").trim().toLowerCase();
+    const c = String(cityStr || "").trim().toLowerCase();
+    if (c && v.endsWith(`, ${c}`)) {
+      v = v.slice(0, -(c.length + 2)).trim();
+    }
+    return v;
+  };
+
   const myCreatedEvents = currentUser
     ? (() => {
         const fromCustom = customEvents.filter(
@@ -368,15 +377,35 @@ export default function Dashboard({
 
         const merged = new Map();
         [...fromCustom, ...fromEvents, ...fromLogs].forEach((ev) => {
-          const key = `${ev.title}-${ev.date}-${ev.venue}`;
+          const normVenue = normalizeVenueKey(ev.venue, ev.city);
+          const key = `${String(ev.title || "").trim().toLowerCase()}|${String(ev.date || "").trim()}|${normVenue}`;
+          const cityClean = String(ev.city || "").trim();
+          const venueDisplay =
+            ev.venue &&
+            cityClean &&
+            !String(ev.venue).toLowerCase().endsWith(`, ${cityClean.toLowerCase()}`)
+              ? `${ev.venue}, ${cityClean}`
+              : ev.venue;
+
           const normalized = {
             ...ev,
+            venue: venueDisplay,
             cancelled: isCreatedEventCancelled(ev)
           };
+
           if (!merged.has(key)) {
             merged.set(key, normalized);
-          } else if (normalized.cancelled) {
-            merged.set(key, { ...merged.get(key), cancelled: true });
+          } else {
+            const existing = merged.get(key);
+            merged.set(key, {
+              ...existing,
+              ...normalized,
+              createdAt:
+                existing.createdAt && existing.createdAt !== "—"
+                  ? existing.createdAt
+                  : normalized.createdAt,
+              cancelled: Boolean(existing.cancelled || normalized.cancelled)
+            });
           }
         });
         return Array.from(merged.values());

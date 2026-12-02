@@ -233,6 +233,7 @@ function AdminDashboard({
   onRefresh,
   onLogout
 }) {
+  const [showCompletedPayouts, setShowCompletedPayouts] = useState(false);
   const [filterType, setFilterType] = useState("ALL");
   const [searchTerm, setSearchTerm] = useState("");
   const [expandedLogId, setExpandedLogId] = useState(null);
@@ -263,7 +264,10 @@ function AdminDashboard({
     (t) => t.status !== "RESOLVED"
   );
   const solvedComplaints = supportTickets.filter(
-    (t) => t.status === "RESOLVED"
+    (t) => t.status === "RESOLVED" && t.category !== "EVENT_PAYOUT"
+  );
+  const settledCreatorComplaints = supportTickets.filter(
+    (t) => t.status === "RESOLVED" && t.category === "EVENT_PAYOUT"
   );
   const totalRevenue = bookingLogs.reduce(
     (sum, item) => sum + Number(item.amount || 0),
@@ -288,6 +292,8 @@ function AdminDashboard({
   const transferredEvents = occurredBookedCreatorEvents.filter((ev) =>
     Boolean(payoutsByEventId[ev.id])
   );
+  const completedPayoutsTotalCount =
+    transferredEvents.length + settledCreatorComplaints.length;
 
   const handleAdminImageUpload = (e) => {
     const file = e.target.files?.[0];
@@ -516,7 +522,7 @@ function AdminDashboard({
                   fontWeight: 600
                 }}
               >
-                Send "No Booking" &amp; Mark Solved
+                Mark Due Transfer Completed
               </button>
             )}
             <input
@@ -898,7 +904,7 @@ function AdminDashboard({
         </div>
       </div>
 
-      {/* Event Creator Payouts: Not Yet Transferred vs Transferred (Booked Occurred Events Only) */}
+      {/* Event Creator Payouts: Not Yet Transferred + Completed Payouts & Settled Complaints Toggle */}
       <div
         style={{
           background: "#1e293b",
@@ -908,11 +914,40 @@ function AdminDashboard({
           marginBottom: "28px"
         }}
       >
-        <h2 style={{ marginTop: 0, fontSize: "1.2rem" }}>
-          Event Creator Payouts (87% to Event Creator Wallet • 13% Make My Event Profit)
-        </h2>
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "10px",
+            marginBottom: "14px"
+          }}
+        >
+          <h2 style={{ margin: 0, fontSize: "1.2rem" }}>
+            Event Creator Payouts (87% to Event Creator Wallet • 13% Make My Event Profit)
+          </h2>
+          <button
+            type="button"
+            onClick={() => setShowCompletedPayouts((prev) => !prev)}
+            style={{
+              padding: "7px 14px",
+              borderRadius: "8px",
+              border: "1px solid #22c55e",
+              background: showCompletedPayouts ? "#166534" : "#14532d",
+              color: "#fff",
+              cursor: "pointer",
+              fontWeight: 600,
+              fontSize: "0.85rem"
+            }}
+          >
+            {showCompletedPayouts
+              ? `Hide Completed Payouts & Settled Complaints (${completedPayoutsTotalCount})`
+              : `Completed Payouts & Settled Complaints (${completedPayoutsTotalCount})`}
+          </button>
+        </div>
 
-        <div style={{ marginBottom: "18px" }}>
+        <div>
           <h3 style={{ margin: "0 0 10px", fontSize: "1rem", color: "#f59e0b" }}>
             Not Yet Transferred ({notTransferredEvents.length})
           </h3>
@@ -972,62 +1007,74 @@ function AdminDashboard({
           )}
         </div>
 
-        <div style={{ borderTop: "1px solid #334155", paddingTop: "16px" }}>
-          <h3 style={{ margin: "0 0 10px", fontSize: "1rem", color: "#4ade80" }}>
-            Transferred ({transferredEvents.length})
-          </h3>
-          {transferredEvents.length === 0 ? (
-            <p style={{ color: "#94a3b8", margin: 0, fontSize: "0.9rem" }}>
-              No creator event amounts transferred yet.
-            </p>
-          ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-              {transferredEvents.map((ev) => {
-                const record = payoutsByEventId[ev.id];
-                return (
-                  <div
-                    key={ev.id}
-                    style={{
-                      background: "#052e16",
-                      padding: "14px",
-                      borderRadius: "10px",
-                      border: "1px solid #16a34a",
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      flexWrap: "wrap",
-                      gap: "12px"
-                    }}
-                  >
-                    <div>
-                      <strong style={{ fontSize: "1rem" }}>{ev.title}</strong>{" "}
-                      <span style={{ color: "#86efac", fontSize: "0.85rem" }}>
-                        — Creator: {record.creatorName || ev.createdByUserId} (@{ev.createdByUserId})
-                      </span>
-                      <div style={{ color: "#bbf7d0", fontSize: "0.84rem", marginTop: "4px" }}>
-                        Date: {ev.date} • Booked Tickets: {record.bookingCount} • Total Collected: ₹{record.totalCollected} | Profit (13%): ₹{record.platformProfit} | Transferred (87%):{" "}
-                        <strong>₹{record.creatorPayout}</strong>
-                      </div>
-                    </div>
-                    <span
+        {showCompletedPayouts && (
+          <div
+            style={{
+              marginTop: "16px",
+              paddingTop: "16px",
+              borderTop: "1px solid #334155",
+              display: "flex",
+              flexDirection: "column",
+              gap: "10px"
+            }}
+          >
+            <h3 style={{ margin: 0, fontSize: "1rem", color: "#4ade80" }}>
+              Completed Payouts &amp; Settled Creator Complaints ({completedPayoutsTotalCount})
+            </h3>
+            {completedPayoutsTotalCount === 0 ? (
+              <p style={{ color: "#94a3b8", margin: 0, fontSize: "0.9rem" }}>
+                No completed creator payouts or settled creator complaints yet.
+              </p>
+            ) : (
+              <>
+                {transferredEvents.map((ev) => {
+                  const record = payoutsByEventId[ev.id];
+                  return (
+                    <div
+                      key={ev.id}
                       style={{
-                        padding: "5px 14px",
-                        borderRadius: "999px",
-                        fontSize: "0.8rem",
-                        fontWeight: 700,
-                        background: "#166534",
-                        color: "#dcfce7",
-                        border: "1px solid #22c55e"
+                        background: "#052e16",
+                        padding: "14px",
+                        borderRadius: "10px",
+                        border: "1px solid #16a34a",
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        flexWrap: "wrap",
+                        gap: "12px"
                       }}
                     >
-                      Transferred
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
+                      <div>
+                        <strong style={{ fontSize: "1rem" }}>{ev.title}</strong>{" "}
+                        <span style={{ color: "#86efac", fontSize: "0.85rem" }}>
+                          — Creator: {record.creatorName || ev.createdByUserId} (@{ev.createdByUserId})
+                        </span>
+                        <div style={{ color: "#bbf7d0", fontSize: "0.84rem", marginTop: "4px" }}>
+                          Date: {ev.date} • Booked Tickets: {record.bookingCount} • Total Collected: ₹{record.totalCollected} | Profit (13%): ₹{record.platformProfit} | Transferred (87%):{" "}
+                          <strong>₹{record.creatorPayout}</strong>
+                        </div>
+                      </div>
+                      <span
+                        style={{
+                          padding: "5px 14px",
+                          borderRadius: "999px",
+                          fontSize: "0.8rem",
+                          fontWeight: 700,
+                          background: "#166534",
+                          color: "#dcfce7",
+                          border: "1px solid #22c55e"
+                        }}
+                      >
+                        Transferred
+                      </span>
+                    </div>
+                  );
+                })}
+                {settledCreatorComplaints.map((st) => renderComplaintCard(st, true))}
+              </>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Unsolved Complaints Only */}
