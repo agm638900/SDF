@@ -5,6 +5,14 @@ import BookingModal from "./BookingModal";
 import HamburgerMenu from "./HamburgerMenu";
 import TicketReceipt from "./TicketReceipt";
 
+const CANCELLATION_REASONS = [
+  "Change of personal plans / Schedule conflict",
+  "Found a better event or preferred date",
+  "Health or family emergency",
+  "Travel or venue accessibility issue",
+  "Booked by mistake (wrong date or seat selected)"
+];
+
 const parseEventDateTime = (dateStr, timeStr = "18:00") => {
   if (!dateStr) return new Date(0);
   const [year, month, day] = dateStr.split("-").map(Number);
@@ -193,6 +201,7 @@ const downloadTicketPdf = (ticket) => {
 export default function Dashboard({
   currentUser,
   events,
+  customEvents = [],
   tickets,
   foodOrders,
   cabBookings,
@@ -201,7 +210,9 @@ export default function Dashboard({
   totalUsersCount = 1,
   activityLog = [],
   supportTickets = [],
+  payoutsByEventId = {},
   onFileTicketComplaint,
+  onFileCreatedEventPayoutHelp,
   onReplySupportTicket,
   onOpenSupportModal,
   onCompleteBooking,
@@ -227,6 +238,7 @@ export default function Dashboard({
   const [bookingEvent, setBookingEvent] = useState(null);
   const [selectedTicketReceipt, setSelectedTicketReceipt] = useState(null);
   const [cancelModalTicket, setCancelModalTicket] = useState(null);
+  const [selectedCancelReason, setSelectedCancelReason] = useState("");
   const [toast, setToast] = useState("");
 
   // Ticket-specific Complaint States
@@ -319,6 +331,9 @@ export default function Dashboard({
 
   const myCreatedEvents = currentUser
     ? (() => {
+        const fromCustom = customEvents.filter(
+          (ev) => ev.createdByUserId === currentUser.userId
+        );
         const fromEvents = events.filter(
           (ev) => ev.createdByUserId === currentUser.userId
         );
@@ -352,7 +367,7 @@ export default function Dashboard({
           }));
 
         const merged = new Map();
-        [...fromEvents, ...fromLogs].forEach((ev) => {
+        [...fromCustom, ...fromEvents, ...fromLogs].forEach((ev) => {
           const key = `${ev.title}-${ev.date}-${ev.venue}`;
           const normalized = {
             ...ev,
@@ -388,6 +403,7 @@ export default function Dashboard({
     const linkedFromSupport = supportTickets.filter(
       (st) =>
         st.bookingRef === ticket.ticketNumber &&
+        st.category !== "EVENT_PAYOUT" &&
         (!currentUser || !st.userId || st.userId === currentUser.userId)
     );
     if (linkedFromSupport.length > 0) return linkedFromSupport;
@@ -404,6 +420,11 @@ export default function Dashboard({
     getTicketStatus(ticket) === "upcoming" &&
     !hasFiledComplaint(ticket) &&
     !isTicketResolvedByAdmin(ticket);
+
+  const openCancelModal = (ticket) => {
+    setSelectedCancelReason("");
+    setCancelModalTicket(ticket);
+  };
 
   const handleUseCurrentLocation = () => {
     if (!navigator.geolocation) {
@@ -623,6 +644,127 @@ export default function Dashboard({
     );
   };
 
+  const renderCreatedEventPayoutStatus = (ev) => {
+    if (getCreatedEventDivision(ev) !== "attended") return null;
+
+    const payout = payoutsByEventId?.[ev.id];
+    const payoutComplaint = (supportTickets || []).find(
+      (st) =>
+        st.category === "EVENT_PAYOUT" &&
+        String(st.bookingRef) === String(ev.id)
+    );
+
+    if (payout) {
+      return (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          style={{ marginTop: "8px" }}
+        >
+          <span
+            style={{
+              display: "inline-block",
+              background: "#166534",
+              color: "#dcfce7",
+              padding: "4px 10px",
+              borderRadius: "6px",
+              fontSize: "0.78rem",
+              fontWeight: 700
+            }}
+          >
+            Received ₹{payout.creatorPayout} (Credited to Make My Event Wallet)
+          </span>
+        </div>
+      );
+    }
+
+    if (payoutComplaint && payoutComplaint.status === "RESOLVED") {
+      return (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            marginTop: "8px",
+            padding: "8px 10px",
+            borderRadius: "7px",
+            background: "rgba(22, 101, 52, 0.22)",
+            border: "1px solid #16a34a"
+          }}
+        >
+          <span
+            style={{
+              display: "inline-block",
+              background: "#166534",
+              color: "#dcfce7",
+              padding: "2px 9px",
+              borderRadius: "999px",
+              fontSize: "0.74rem",
+              fontWeight: 700
+            }}
+          >
+            Solved
+          </span>
+          <div style={{ color: "#bbf7d0", fontSize: "0.82rem", marginTop: "4px" }}>
+            {payoutComplaint.resolutionNote ||
+              "There is no booking from Make My Event website"}
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          marginTop: "8px",
+          display: "flex",
+          flexWrap: "wrap",
+          alignItems: "center",
+          gap: "8px"
+        }}
+      >
+        <span
+          style={{
+            display: "inline-block",
+            background: "#991b1b",
+            color: "#fee2e2",
+            padding: "4px 10px",
+            borderRadius: "6px",
+            fontSize: "0.78rem",
+            fontWeight: 700
+          }}
+        >
+          Not Received
+        </span>
+
+        {payoutComplaint ? (
+          <span style={{ fontSize: "0.8rem", color: "#fde68a", fontWeight: 600 }}>
+            Complaint Sent to Admin ({payoutComplaint.id}) — Pending Review
+          </span>
+        ) : (
+          <button
+            type="button"
+            style={{
+              background: "#f97316",
+              color: "#fff",
+              border: "none",
+              padding: "5px 11px",
+              borderRadius: "6px",
+              fontSize: "0.78rem",
+              fontWeight: 700,
+              cursor: "pointer"
+            }}
+            onClick={(e) => {
+              e.stopPropagation();
+              onFileCreatedEventPayoutHelp?.(ev);
+              showToast(`Payout help complaint sent to Admin for "${ev.title}".`);
+            }}
+          >
+            Help / File Complaint
+          </button>
+        )}
+      </div>
+    );
+  };
+
   const handleCancelUserCreatedEvent = (ev) => {
     const division = getCreatedEventDivision(ev);
     if (division !== "upcoming") return;
@@ -678,7 +820,7 @@ export default function Dashboard({
               <strong>{ev.category}</strong>
             </div>
             <div>
-              <span className="meta-label">Venue & City</span>
+              <span className="meta-label">Venue &amp; City</span>
               <strong>
                 {ev.venue}
                 {ev.city && !String(ev.venue).includes(ev.city)
@@ -687,7 +829,7 @@ export default function Dashboard({
               </strong>
             </div>
             <div>
-              <span className="meta-label">Event Date & Time</span>
+              <span className="meta-label">Event Date &amp; Time</span>
               <strong>
                 {ev.date} at {ev.time || "18:00"}
               </strong>
@@ -712,6 +854,8 @@ export default function Dashboard({
               <strong>{ev.createdAt || "—"}</strong>
             </div>
           </div>
+
+          {renderCreatedEventPayoutStatus(ev)}
 
           {division === "upcoming" && (
             <div className="modal-actions-row" style={{ marginTop: "12px" }}>
@@ -762,6 +906,7 @@ export default function Dashboard({
                   {ev.offerText ? ` • Offer: ${ev.offerText}` : ""}
                 </span>
                 {ev.createdAt && <small>Created on: {ev.createdAt}</small>}
+                {renderCreatedEventPayoutStatus(ev)}
               </div>
               <div className="my-ticket-right">
                 <span className={`status-badge ${badgeClass}`}>
@@ -1054,16 +1199,24 @@ export default function Dashboard({
   };
 
   const handleConfirmCancellation = () => {
+    if (!selectedCancelReason) return;
     if (!canManageUpcomingTicketActions(cancelModalTicket)) {
       setCancelModalTicket(null);
+      setSelectedCancelReason("");
       return;
     }
     const info = calculateCancellationRefund(cancelModalTicket);
-    onCancelTicket(cancelModalTicket.ticketNumber, info.percent, info.amount);
+    onCancelTicket(
+      cancelModalTicket.ticketNumber,
+      info.percent,
+      info.amount,
+      selectedCancelReason
+    );
     showToast(
       `Ticket ${cancelModalTicket.ticketNumber} cancelled. ₹${info.amount} (${info.percent}%) refunded to Wallet.`
     );
     setCancelModalTicket(null);
+    setSelectedCancelReason("");
   };
 
   const handleVerifyFoodTicket = (e) => {
@@ -1466,7 +1619,7 @@ export default function Dashboard({
                           <button
                             type="button"
                             className="btn-danger-outline"
-                            onClick={() => setCancelModalTicket(ticket)}
+                            onClick={() => openCancelModal(ticket)}
                           >
                             Cancel Booking
                           </button>
@@ -1508,7 +1661,7 @@ export default function Dashboard({
                     <div key={event.id} className="event-card">
                       <div className="event-card-image-wrap">
                         <img
-                          src={getCategoryImage(event.category)}
+                          src={event.image || getCategoryImage(event.category)}
                           alt={event.category}
                           className="event-card-img"
                         />
@@ -2002,9 +2155,7 @@ export default function Dashboard({
                           <button
                             type="button"
                             className="btn-danger-outline"
-                            onClick={() =>
-                              setCancelModalTicket(activeReceiptTicket)
-                            }
+                            onClick={() => openCancelModal(activeReceiptTicket)}
                           >
                             Cancel Booking
                           </button>
@@ -2047,6 +2198,11 @@ export default function Dashboard({
                             <span className="my-ticket-members">
                               {getTicketStatusText(ticket, status)}
                             </span>
+                            {ticket.cancelled && ticket.cancellationReason && (
+                              <small style={{ color: "#fca5a5" }}>
+                                Reason: {ticket.cancellationReason}
+                              </small>
+                            )}
                             {renderTicketComplaintsBlock(ticket)}
                           </div>
                           <div
@@ -2074,7 +2230,7 @@ export default function Dashboard({
                                   className="btn-danger-outline btn-xs"
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    setCancelModalTicket(ticket);
+                                    openCancelModal(ticket);
                                   }}
                                 >
                                   Cancel Booking
@@ -2205,7 +2361,7 @@ export default function Dashboard({
                                     </div>
                                     <div>
                                       <span className="meta-label">
-                                        Trip Date & Time
+                                        Trip Date &amp; Time
                                       </span>
                                       <strong>
                                         {selectedCabRecord.tripDate} at{" "}
@@ -2428,7 +2584,7 @@ export default function Dashboard({
                                   </div>
 
                                   <div className="bill-table">
-                                    <h4>Items & Fare Breakdown</h4>
+                                    <h4>Items &amp; Fare Breakdown</h4>
                                     {selectedFoodRecord.items.map((item) => (
                                       <div key={item.id} className="bill-row">
                                         <span>
@@ -2665,7 +2821,7 @@ export default function Dashboard({
                         }
                       />
                       <button type="submit" className="btn-primary">
-                        Publish & Save Event Record
+                        Publish &amp; Save Event Record
                       </button>
                     </form>
 
@@ -2877,7 +3033,7 @@ export default function Dashboard({
                         </div>
 
                         <button type="submit" className="btn-primary">
-                          Pay ₹{foodGrandTotal} & Generate Food Bill
+                          Pay ₹{foodGrandTotal} &amp; Generate Food Bill
                         </button>
                       </>
                     )}
@@ -2939,7 +3095,7 @@ export default function Dashboard({
                       <strong>{latestCabReceipt.vehicleClass}</strong>
                     </div>
                     <div>
-                      <span className="meta-label">Date & Time</span>
+                      <span className="meta-label">Date &amp; Time</span>
                       <strong>
                         {latestCabReceipt.tripDate} at{" "}
                         {latestCabReceipt.tripTime}
@@ -3062,7 +3218,7 @@ export default function Dashboard({
 
                   <div>
                     <h4 style={{ marginBottom: "8px", fontSize: "0.92rem" }}>
-                      Select Vehicle Type & Class
+                      Select Vehicle Type &amp; Class
                     </h4>
                     <div className="cab-options-list">
                       {CAB_OPTIONS.map((cab) => (
@@ -3153,7 +3309,7 @@ export default function Dashboard({
                   </div>
 
                   <button type="submit" className="btn-primary">
-                    Pay ₹{cabGrandTotal} & Confirm Cab
+                    Pay ₹{cabGrandTotal} &amp; Confirm Cab
                   </button>
                 </form>
               )}
@@ -3165,14 +3321,20 @@ export default function Dashboard({
       {cancelModalTicket && (
         <div
           className="modal-overlay modal-overlay-top"
-          onClick={() => setCancelModalTicket(null)}
+          onClick={() => {
+            setCancelModalTicket(null);
+            setSelectedCancelReason("");
+          }}
         >
           <div className="modal-box" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <h2>Cancel Booking & Refund Policy</h2>
+              <h2>Cancel Booking &amp; Refund Policy</h2>
               <button
                 className="close-btn"
-                onClick={() => setCancelModalTicket(null)}
+                onClick={() => {
+                  setCancelModalTicket(null);
+                  setSelectedCancelReason("");
+                }}
               >
                 ✕
               </button>
@@ -3224,17 +3386,64 @@ export default function Dashboard({
                 );
               })()}
 
+              <div>
+                <h4 style={{ marginBottom: "8px", fontSize: "0.92rem" }}>
+                  Select a Reason for Cancellation (Required)
+                </h4>
+                <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                  {CANCELLATION_REASONS.map((reason) => (
+                    <label
+                      key={reason}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "8px",
+                        padding: "8px 10px",
+                        borderRadius: "8px",
+                        border:
+                          selectedCancelReason === reason
+                            ? "1px solid #f97316"
+                            : "1px solid #334155",
+                        background:
+                          selectedCancelReason === reason
+                            ? "rgba(249, 115, 22, 0.12)"
+                            : "rgba(15, 23, 42, 0.6)",
+                        cursor: "pointer",
+                        fontSize: "0.88rem"
+                      }}
+                    >
+                      <input
+                        type="radio"
+                        name="cancellationReason"
+                        value={reason}
+                        checked={selectedCancelReason === reason}
+                        onChange={() => setSelectedCancelReason(reason)}
+                      />
+                      <span>{reason}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
               <div className="modal-actions-row">
                 <button
                   type="button"
                   className="btn-secondary"
-                  onClick={() => setCancelModalTicket(null)}
+                  onClick={() => {
+                    setCancelModalTicket(null);
+                    setSelectedCancelReason("");
+                  }}
                 >
                   Keep Ticket
                 </button>
                 <button
                   type="button"
                   className="btn-danger"
+                  disabled={!selectedCancelReason}
+                  style={{
+                    opacity: selectedCancelReason ? 1 : 0.5,
+                    cursor: selectedCancelReason ? "pointer" : "not-allowed"
+                  }}
                   onClick={handleConfirmCancellation}
                 >
                   Confirm Cancellation

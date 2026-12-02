@@ -29,6 +29,13 @@ const formatTimeInput = (d) => {
   return `${h}:${min}`;
 };
 
+const parseEventDateTimeSafe = (dateStr, timeStr = "18:00") => {
+  if (!dateStr) return new Date(0);
+  const [y, m, d] = String(dateStr).split("-").map(Number);
+  const [hh, mm] = String(timeStr || "18:00").split(":").map(Number);
+  return new Date(y, (m || 1) - 1, d || 1, hh || 18, mm || 0, 0, 0);
+};
+
 const buildDemoSeedTickets = () => {
   const now = new Date();
   const liveStart = new Date(now.getTime() - 30 * 60 * 1000);
@@ -212,8 +219,13 @@ function getActivityFareBreakdown(item) {
 
 function AdminDashboard({
   users,
+  customEvents,
   activityLog,
   supportTickets,
+  payoutsByEventId,
+  getEventCollectionStats,
+  onAdminCreateEvent,
+  onTransferCreatorPayout,
   onReplySupportTicket,
   onRectifySupportTicket,
   onRefresh,
@@ -223,6 +235,19 @@ function AdminDashboard({
   const [searchTerm, setSearchTerm] = useState("");
   const [expandedLogId, setExpandedLogId] = useState(null);
   const [showSolvedComplaints, setShowSolvedComplaints] = useState(false);
+  const [showAdminCreateForm, setShowAdminCreateForm] = useState(false);
+  const [adminEventStatus, setAdminEventStatus] = useState("");
+  const [adminEventForm, setAdminEventForm] = useState({
+    title: "",
+    category: "Music & Concerts",
+    city: "Bengaluru",
+    venue: "",
+    date: "",
+    time: "19:00",
+    price: "",
+    offerText: "",
+    image: ""
+  });
   const [adminReplyById, setAdminReplyById] = useState({});
   const [compAmountById, setCompAmountById] = useState({});
   const [resNoteById, setResNoteById] = useState({});
@@ -243,6 +268,64 @@ function AdminDashboard({
     0
   );
 
+  const occurredBookedCreatorEvents = (customEvents || [])
+    .filter(
+      (ev) =>
+        !ev.cancelled &&
+        !ev.isAdminCreated &&
+        ev.createdByUserId &&
+        ev.createdByUserId !== "admin"
+    )
+    .filter((ev) => parseEventDateTimeSafe(ev.date, ev.time).getTime() <= Date.now())
+    .map((ev) => ({ ...ev, ...getEventCollectionStats(ev) }))
+    .filter((ev) => ev.bookingCount > 0 && ev.totalCollected > 0);
+
+  const notTransferredEvents = occurredBookedCreatorEvents.filter(
+    (ev) => !payoutsByEventId[ev.id]
+  );
+  const transferredEvents = occurredBookedCreatorEvents.filter((ev) =>
+    Boolean(payoutsByEventId[ev.id])
+  );
+
+  const handleAdminImageUpload = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      setAdminEventForm((prev) => ({
+        ...prev,
+        image: String(reader.result || "")
+      }));
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleSubmitAdminEvent = async (e) => {
+    e.preventDefault();
+    if (
+      !adminEventForm.title.trim() ||
+      !adminEventForm.city.trim() ||
+      !adminEventForm.venue.trim() ||
+      !adminEventForm.date
+    ) {
+      return;
+    }
+    await onAdminCreateEvent(adminEventForm);
+    setAdminEventStatus(`Event "${adminEventForm.title.trim()}" published to portal.`);
+    setAdminEventForm({
+      title: "",
+      category: "Music & Concerts",
+      city: "Bengaluru",
+      venue: "",
+      date: "",
+      time: "19:00",
+      price: "",
+      offerText: "",
+      image: ""
+    });
+    setShowAdminCreateForm(false);
+  };
+
   const filteredLogs = activityLog.filter((item) => {
     const matchesType = filterType === "ALL" || item.type === filterType;
     const query = searchTerm.trim().toLowerCase();
@@ -259,17 +342,37 @@ function AdminDashboard({
   const renderComplaintCard = (st, isSolvedSection) => (
     <div
       key={st.id}
-      style={{ background: "#0f172a", padding: "14px", borderRadius: "10px", border: "1px solid #334155" }}
+      style={{
+        background: "#0f172a",
+        padding: "14px",
+        borderRadius: "10px",
+        border: "1px solid #334155"
+      }}
     >
-      <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: "8px", marginBottom: "6px" }}>
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          flexWrap: "wrap",
+          gap: "8px",
+          marginBottom: "6px"
+        }}
+      >
         <div>
           <strong style={{ fontSize: "1rem" }}>{st.subject}</strong>{" "}
           <span style={{ color: "#38bdf8", fontSize: "0.85rem" }}>
-            • {st.fullName} (@{st.userId}, {st.mobile})
+            - {st.fullName} (@{st.userId}, {st.mobile})
           </span>
           {st.bookingRef && (
-            <span style={{ color: "#facc15", fontSize: "0.82rem", marginLeft: "8px", fontWeight: 700 }}>
-              [Ticket: {st.bookingRef}]
+            <span
+              style={{
+                color: "#facc15",
+                fontSize: "0.82rem",
+                marginLeft: "8px",
+                fontWeight: 700
+              }}
+            >
+              [{st.category === "EVENT_PAYOUT" ? "Event" : "Ticket"}: {st.bookingRef}]
             </span>
           )}
         </div>
@@ -287,12 +390,32 @@ function AdminDashboard({
       </div>
 
       {st.resolutionNote && (
-        <div style={{ background: "#052e16", border: "1px solid #16a34a", padding: "8px", borderRadius: "6px", fontSize: "0.85rem", marginBottom: "8px", color: "#bbf7d0" }}>
-          Rectified: {st.resolutionNote} (Refund: ₹{Number(st.refundAmount || 0)})
+        <div
+          style={{
+            background: "#052e16",
+            border: "1px solid #16a34a",
+            padding: "8px",
+            borderRadius: "6px",
+            fontSize: "0.85rem",
+            marginBottom: "8px",
+            color: "#bbf7d0"
+          }}
+        >
+          Rectified: {st.resolutionNote}
+          {Number(st.refundAmount || 0) > 0
+            ? ` (Refund: ₹${Number(st.refundAmount)})`
+            : ""}
         </div>
       )}
 
-      <div style={{ display: "flex", flexDirection: "column", gap: "6px", marginBottom: "10px" }}>
+      <div
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          gap: "6px",
+          marginBottom: "10px"
+        }}
+      >
         {(st.messages || []).map((m, i) => (
           <div
             key={i}
@@ -316,7 +439,14 @@ function AdminDashboard({
 
       {!isSolvedSection && (
         <>
-          <div style={{ display: "flex", gap: "8px", marginBottom: "10px", flexWrap: "wrap" }}>
+          <div
+            style={{
+              display: "flex",
+              gap: "8px",
+              marginBottom: "10px",
+              flexWrap: "wrap"
+            }}
+          >
             <input
               type="text"
               placeholder="Write message to user..."
@@ -324,22 +454,69 @@ function AdminDashboard({
               onChange={(e) =>
                 setAdminReplyById((prev) => ({ ...prev, [st.id]: e.target.value }))
               }
-              style={{ flex: 1, minWidth: "220px", padding: "8px 10px", borderRadius: "8px", border: "1px solid #475569", background: "#1e293b", color: "#f8fafc" }}
+              style={{
+                flex: 1,
+                minWidth: "220px",
+                padding: "8px 10px",
+                borderRadius: "8px",
+                border: "1px solid #475569",
+                background: "#1e293b",
+                color: "#f8fafc"
+              }}
             />
             <button
+              type="button"
               onClick={() => {
                 const txt = (adminReplyById[st.id] || "").trim();
                 if (!txt) return;
                 onReplySupportTicket(st.id, "admin", txt);
                 setAdminReplyById((prev) => ({ ...prev, [st.id]: "" }));
               }}
-              style={{ padding: "8px 14px", borderRadius: "8px", border: "none", background: "#2563eb", color: "#fff", cursor: "pointer", fontWeight: 600 }}
+              style={{
+                padding: "8px 14px",
+                borderRadius: "8px",
+                border: "none",
+                background: "#2563eb",
+                color: "#fff",
+                cursor: "pointer",
+                fontWeight: 600
+              }}
             >
               Send Reply
             </button>
           </div>
 
-          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", borderTop: "1px solid #1e293b", paddingTop: "10px" }}>
+          <div
+            style={{
+              display: "flex",
+              gap: "8px",
+              flexWrap: "wrap",
+              borderTop: "1px solid #1e293b",
+              paddingTop: "10px"
+            }}
+          >
+            {st.category === "EVENT_PAYOUT" && (
+              <button
+                type="button"
+                onClick={() => {
+                  const customMsg =
+                    (resNoteById[st.id] || "").trim() ||
+                    "There is no booking from Make My Event website";
+                  onRectifySupportTicket(st.id, 0, customMsg);
+                }}
+                style={{
+                  padding: "7px 14px",
+                  borderRadius: "8px",
+                  border: "none",
+                  background: "#0284c7",
+                  color: "#fff",
+                  cursor: "pointer",
+                  fontWeight: 600
+                }}
+              >
+                Send "No Booking" &amp; Mark Solved
+              </button>
+            )}
             <input
               type="number"
               min="0"
@@ -348,28 +525,58 @@ function AdminDashboard({
               onChange={(e) =>
                 setCompAmountById((prev) => ({ ...prev, [st.id]: e.target.value }))
               }
-              style={{ width: "170px", padding: "7px 10px", borderRadius: "8px", border: "1px solid #475569", background: "#1e293b", color: "#f8fafc" }}
+              style={{
+                width: "170px",
+                padding: "7px 10px",
+                borderRadius: "8px",
+                border: "1px solid #475569",
+                background: "#1e293b",
+                color: "#f8fafc"
+              }}
             />
             <input
               type="text"
-              placeholder="Rectification note (e.g. Refunded ₹1629 to wallet)"
+              placeholder={
+                st.category === "EVENT_PAYOUT"
+                  ? "Message (e.g. There is no booking from Make My Event website)"
+                  : "Rectification note (e.g. Refunded ₹1629 to wallet)"
+              }
               value={resNoteById[st.id] || ""}
               onChange={(e) =>
                 setResNoteById((prev) => ({ ...prev, [st.id]: e.target.value }))
               }
-              style={{ flex: 1, minWidth: "220px", padding: "7px 10px", borderRadius: "8px", border: "1px solid #475569", background: "#1e293b", color: "#f8fafc" }}
+              style={{
+                flex: 1,
+                minWidth: "220px",
+                padding: "7px 10px",
+                borderRadius: "8px",
+                border: "1px solid #475569",
+                background: "#1e293b",
+                color: "#f8fafc"
+              }}
             />
             <button
+              type="button"
               onClick={() => {
                 const credit = Number(compAmountById[st.id] || 0);
                 const note =
                   (resNoteById[st.id] || "").trim() ||
-                  "Ticket issue verified and rectified by Admin.";
+                  (st.category === "EVENT_PAYOUT"
+                    ? "There is no booking from Make My Event website"
+                    : "Ticket issue verified and rectified by Admin.");
                 onRectifySupportTicket(st.id, credit, note);
               }}
-              style={{ padding: "7px 14px", borderRadius: "8px", border: "none", background: "#16a34a", color: "#fff", cursor: "pointer", fontWeight: 600 }}
+              style={{
+                padding: "7px 14px",
+                borderRadius: "8px",
+                border: "none",
+                background: "#16a34a",
+                color: "#fff",
+                cursor: "pointer",
+                fontWeight: 600
+              }}
             >
-              Rectify & Mark Resolved
+              Rectify &amp; Mark Resolved
             </button>
           </div>
         </>
@@ -377,20 +584,64 @@ function AdminDashboard({
     </div>
   );
 
+  const inputStyle = {
+    padding: "9px 11px",
+    borderRadius: "8px",
+    border: "1px solid #475569",
+    background: "#0f172a",
+    color: "#f8fafc",
+    width: "100%",
+    boxSizing: "border-box"
+  };
+
   return (
     <div style={{ maxWidth: "1100px", margin: "0 auto", padding: "24px 16px", color: "#f8fafc" }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px", marginBottom: "24px", borderBottom: "1px solid #334155", paddingBottom: "16px" }}>
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: "12px",
+          marginBottom: "24px",
+          borderBottom: "1px solid #334155",
+          paddingBottom: "16px"
+        }}
+      >
         <div>
           <h1 style={{ margin: 0, fontSize: "1.6rem" }}>Make My Event — Admin Control Panel</h1>
           <p style={{ margin: "4px 0 0", color: "#94a3b8", fontSize: "0.9rem" }}>
-            Live registered users: {liveUsersCount} • Unsolved complaints: {unsolvedComplaints.length} • Solved & refunded complaints: {solvedComplaints.length}
+            Live registered users: {liveUsersCount} • Unsolved complaints: {unsolvedComplaints.length} • Solved &amp; refunded complaints: {solvedComplaints.length}
           </p>
         </div>
         <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
           <button
             type="button"
+            onClick={() => setShowAdminCreateForm((prev) => !prev)}
+            style={{
+              padding: "8px 16px",
+              borderRadius: "8px",
+              border: "1px solid #f97316",
+              background: showAdminCreateForm ? "#c2410c" : "#ea580c",
+              color: "#fff",
+              cursor: "pointer",
+              fontWeight: 600
+            }}
+          >
+            {showAdminCreateForm ? "Close Event Upload" : "+ Upload New Event"}
+          </button>
+          <button
+            type="button"
             onClick={() => setShowSolvedComplaints((prev) => !prev)}
-            style={{ padding: "8px 16px", borderRadius: "8px", border: "1px solid #16a34a", background: showSolvedComplaints ? "#166534" : "#14532d", color: "#fff", cursor: "pointer", fontWeight: 600 }}
+            style={{
+              padding: "8px 16px",
+              borderRadius: "8px",
+              border: "1px solid #16a34a",
+              background: showSolvedComplaints ? "#166534" : "#14532d",
+              color: "#fff",
+              cursor: "pointer",
+              fontWeight: 600
+            }}
           >
             {showSolvedComplaints
               ? `Hide Solved & Refunded (${solvedComplaints.length})`
@@ -399,22 +650,226 @@ function AdminDashboard({
           <button
             type="button"
             onClick={onRefresh}
-            style={{ padding: "8px 16px", borderRadius: "8px", border: "1px solid #3b82f6", background: "#1e3a8a", color: "#fff", cursor: "pointer", fontWeight: 600 }}
+            style={{
+              padding: "8px 16px",
+              borderRadius: "8px",
+              border: "1px solid #3b82f6",
+              background: "#1e3a8a",
+              color: "#fff",
+              cursor: "pointer",
+              fontWeight: 600
+            }}
           >
             Refresh Cloud Data
           </button>
           <button
             type="button"
             onClick={onLogout}
-            style={{ padding: "8px 16px", borderRadius: "8px", border: "1px solid #ef4444", background: "#7f1d1d", color: "#fff", cursor: "pointer", fontWeight: 600 }}
+            style={{
+              padding: "8px 16px",
+              borderRadius: "8px",
+              border: "1px solid #ef4444",
+              background: "#7f1d1d",
+              color: "#fff",
+              cursor: "pointer",
+              fontWeight: 600
+            }}
           >
             Logout Admin
           </button>
         </div>
       </div>
 
+      {adminEventStatus && (
+        <div
+          style={{
+            background: "#052e16",
+            border: "1px solid #16a34a",
+            color: "#bbf7d0",
+            padding: "10px 14px",
+            borderRadius: "8px",
+            marginBottom: "18px",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center"
+          }}
+        >
+          <span>{adminEventStatus}</span>
+          <button
+            type="button"
+            onClick={() => setAdminEventStatus("")}
+            style={{
+              background: "transparent",
+              border: "none",
+              color: "#bbf7d0",
+              cursor: "pointer",
+              fontWeight: 700
+            }}
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
+      {showAdminCreateForm && (
+        <div
+          style={{
+            background: "#1e293b",
+            padding: "20px",
+            borderRadius: "12px",
+            border: "1px solid #f97316",
+            marginBottom: "28px"
+          }}
+        >
+          <h2 style={{ marginTop: 0, fontSize: "1.2rem", color: "#fb923c" }}>
+            Upload / Create New Event (Admin)
+          </h2>
+          <form onSubmit={handleSubmitAdminEvent} style={{ display: "grid", gap: "12px" }}>
+            <input
+              type="text"
+              placeholder="Event Title *"
+              value={adminEventForm.title}
+              onChange={(e) =>
+                setAdminEventForm((prev) => ({ ...prev, title: e.target.value }))
+              }
+              required
+              style={inputStyle}
+            />
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "10px" }}>
+              <select
+                value={adminEventForm.category}
+                onChange={(e) =>
+                  setAdminEventForm((prev) => ({ ...prev, category: e.target.value }))
+                }
+                style={inputStyle}
+              >
+                <option value="Music & Concerts">Music &amp; Concerts</option>
+                <option value="Comedy Shows">Comedy Shows</option>
+                <option value="Sports">Sports</option>
+                <option value="Tech, Workshops & Education">Tech, Workshops &amp; Education</option>
+                <option value="Arts, Theatre & Culture">Arts, Theatre &amp; Culture</option>
+                <option value="Food & Nightlife">Food &amp; Nightlife</option>
+              </select>
+              <input
+                type="text"
+                placeholder="City (e.g., Bengaluru) *"
+                value={adminEventForm.city}
+                onChange={(e) =>
+                  setAdminEventForm((prev) => ({ ...prev, city: e.target.value }))
+                }
+                required
+                style={inputStyle}
+              />
+            </div>
+            <input
+              type="text"
+              placeholder="Venue / Place *"
+              value={adminEventForm.venue}
+              onChange={(e) =>
+                setAdminEventForm((prev) => ({ ...prev, venue: e.target.value }))
+              }
+              required
+              style={inputStyle}
+            />
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: "10px" }}>
+              <input
+                type="date"
+                value={adminEventForm.date}
+                onChange={(e) =>
+                  setAdminEventForm((prev) => ({ ...prev, date: e.target.value }))
+                }
+                required
+                style={inputStyle}
+              />
+              <input
+                type="time"
+                value={adminEventForm.time}
+                onChange={(e) =>
+                  setAdminEventForm((prev) => ({ ...prev, time: e.target.value }))
+                }
+                style={inputStyle}
+              />
+              <input
+                type="number"
+                min="0"
+                placeholder="Ticket Price (₹) *"
+                value={adminEventForm.price}
+                onChange={(e) =>
+                  setAdminEventForm((prev) => ({ ...prev, price: e.target.value }))
+                }
+                required
+                style={inputStyle}
+              />
+            </div>
+            <input
+              type="text"
+              placeholder="Optional Offer (e.g., 15% OFF or COUPON SAVE200)"
+              value={adminEventForm.offerText}
+              onChange={(e) =>
+                setAdminEventForm((prev) => ({ ...prev, offerText: e.target.value }))
+              }
+              style={inputStyle}
+            />
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "10px" }}>
+              <input
+                type="url"
+                placeholder="Event Poster Image URL (optional)"
+                value={adminEventForm.image.startsWith("data:") ? "" : adminEventForm.image}
+                onChange={(e) =>
+                  setAdminEventForm((prev) => ({ ...prev, image: e.target.value }))
+                }
+                style={inputStyle}
+              />
+              <input
+                type="file"
+                accept="image/*"
+                onChange={handleAdminImageUpload}
+                style={inputStyle}
+              />
+            </div>
+            <div style={{ display: "flex", gap: "10px", justifyContent: "flex-end" }}>
+              <button
+                type="button"
+                onClick={() => setShowAdminCreateForm(false)}
+                style={{
+                  padding: "9px 16px",
+                  borderRadius: "8px",
+                  border: "1px solid #475569",
+                  background: "#0f172a",
+                  color: "#f8fafc",
+                  cursor: "pointer"
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                style={{
+                  padding: "9px 18px",
+                  borderRadius: "8px",
+                  border: "none",
+                  background: "#f97316",
+                  color: "#fff",
+                  cursor: "pointer",
+                  fontWeight: 700
+                }}
+              >
+                Publish Event to Website
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* Summary Metrics */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "16px", marginBottom: "28px" }}>
+      <div
+        style={{
+          display: "grid",
+          gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
+          gap: "16px",
+          marginBottom: "28px"
+        }}
+      >
         <div style={{ background: "#1e293b", padding: "18px", borderRadius: "12px", border: "1px solid #334155" }}>
           <div style={{ color: "#94a3b8", fontSize: "0.85rem" }}>Live Created User Accounts</div>
           <div style={{ fontSize: "2rem", fontWeight: 700, marginTop: "6px", color: "#38bdf8" }}>
@@ -422,7 +877,7 @@ function AdminDashboard({
           </div>
         </div>
         <div style={{ background: "#1e293b", padding: "18px", borderRadius: "12px", border: "1px solid #334155" }}>
-          <div style={{ color: "#94a3b8", fontSize: "0.85rem" }}>Total Bookings & Orders</div>
+          <div style={{ color: "#94a3b8", fontSize: "0.85rem" }}>Total Bookings &amp; Orders</div>
           <div style={{ fontSize: "2rem", fontWeight: 700, marginTop: "6px", color: "#4ade80" }}>
             {bookingLogs.length}
           </div>
@@ -441,16 +896,176 @@ function AdminDashboard({
         </div>
       </div>
 
+      {/* Event Creator Payouts: Not Yet Transferred vs Transferred (Booked Occurred Events Only) */}
+      <div
+        style={{
+          background: "#1e293b",
+          padding: "20px",
+          borderRadius: "12px",
+          border: "1px solid #334155",
+          marginBottom: "28px"
+        }}
+      >
+        <h2 style={{ marginTop: 0, fontSize: "1.2rem" }}>
+          Event Creator Payouts (87% to Event Creator Wallet • 13% Make My Event Profit)
+        </h2>
+
+        {/* Division 1: Not Yet Transferred */}
+        <div style={{ marginBottom: "18px" }}>
+          <h3 style={{ margin: "0 0 10px", fontSize: "1rem", color: "#f59e0b" }}>
+            Not Yet Transferred ({notTransferredEvents.length})
+          </h3>
+          {notTransferredEvents.length === 0 ? (
+            <p style={{ color: "#94a3b8", margin: 0, fontSize: "0.9rem" }}>
+              No pending payouts for occurred events booked through Make My Event.
+            </p>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+              {notTransferredEvents.map((ev) => (
+                <div
+                  key={ev.id}
+                  style={{
+                    background: "#0f172a",
+                    padding: "14px",
+                    borderRadius: "10px",
+                    border: "1px solid #f59e0b",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    flexWrap: "wrap",
+                    gap: "12px"
+                  }}
+                >
+                  <div>
+                    <strong style={{ fontSize: "1rem" }}>{ev.title}</strong>{" "}
+                    <span style={{ color: "#38bdf8", fontSize: "0.85rem" }}>
+                      — Creator: {ev.createdByName || ev.createdByUserId} (@{ev.createdByUserId})
+                    </span>
+                    <div style={{ color: "#94a3b8", fontSize: "0.84rem", marginTop: "4px" }}>
+                      Date: {ev.date} {ev.time || "18:00"} • {ev.venue}, {ev.city} • Booked Tickets: {ev.bookingCount}
+                    </div>
+                    <div style={{ fontSize: "0.88rem", marginTop: "6px", color: "#e2e8f0" }}>
+                      Total Collected: <strong>₹{ev.totalCollected}</strong> | Make My Event Profit (13%):{" "}
+                      <strong style={{ color: "#c084fc" }}>₹{ev.platformProfit}</strong> | Creator Share (87%):{" "}
+                      <strong style={{ color: "#4ade80" }}>₹{ev.creatorPayout}</strong>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onTransferCreatorPayout(ev)}
+                    style={{
+                      padding: "9px 16px",
+                      borderRadius: "8px",
+                      border: "none",
+                      background: "#16a34a",
+                      color: "#fff",
+                      cursor: "pointer",
+                      fontWeight: 700
+                    }}
+                  >
+                    Transfer ₹{ev.creatorPayout} to Wallet
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Division 2: Transferred */}
+        <div style={{ borderTop: "1px solid #334155", paddingTop: "16px" }}>
+          <h3 style={{ margin: "0 0 10px", fontSize: "1rem", color: "#4ade80" }}>
+            Transferred ({transferredEvents.length})
+          </h3>
+          {transferredEvents.length === 0 ? (
+            <p style={{ color: "#94a3b8", margin: 0, fontSize: "0.9rem" }}>
+              No creator event amounts transferred yet.
+            </p>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+              {transferredEvents.map((ev) => {
+                const record = payoutsByEventId[ev.id];
+                return (
+                  <div
+                    key={ev.id}
+                    style={{
+                      background: "#052e16",
+                      padding: "14px",
+                      borderRadius: "10px",
+                      border: "1px solid #16a34a",
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      flexWrap: "wrap",
+                      gap: "12px"
+                    }}
+                  >
+                    <div>
+                      <strong style={{ fontSize: "1rem" }}>{ev.title}</strong>{" "}
+                      <span style={{ color: "#86efac", fontSize: "0.85rem" }}>
+                        — Creator: {record.creatorName || ev.createdByUserId} (@{ev.createdByUserId})
+                      </span>
+                      <div style={{ color: "#bbf7d0", fontSize: "0.84rem", marginTop: "4px" }}>
+                        Date: {ev.date} • Booked Tickets: {record.bookingCount} • Total Collected: ₹{record.totalCollected} | Profit (13%): ₹{record.platformProfit} | Transferred (87%):{" "}
+                        <strong>₹{record.creatorPayout}</strong>
+                      </div>
+                    </div>
+                    <span
+                      style={{
+                        padding: "5px 14px",
+                        borderRadius: "999px",
+                        fontSize: "0.8rem",
+                        fontWeight: 700,
+                        background: "#166534",
+                        color: "#dcfce7",
+                        border: "1px solid #22c55e"
+                      }}
+                    >
+                      Transferred
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+
       {/* Unsolved Complaints Only */}
-      <div style={{ background: "#1e293b", padding: "20px", borderRadius: "12px", border: "1px solid #334155", marginBottom: "28px" }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px", marginBottom: "12px" }}>
+      <div
+        style={{
+          background: "#1e293b",
+          padding: "20px",
+          borderRadius: "12px",
+          border: "1px solid #334155",
+          marginBottom: "28px"
+        }}
+      >
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "10px",
+            marginBottom: "12px"
+          }}
+        >
           <h2 style={{ margin: 0, fontSize: "1.2rem" }}>
-            Unsolved Complaints & Live Chat ({unsolvedComplaints.length})
+            Unsolved Complaints &amp; Live Chat ({unsolvedComplaints.length})
           </h2>
           <button
             type="button"
             onClick={() => setShowSolvedComplaints((prev) => !prev)}
-            style={{ padding: "7px 14px", borderRadius: "8px", border: "1px solid #22c55e", background: "#14532d", color: "#fff", cursor: "pointer", fontWeight: 600, fontSize: "0.85rem" }}
+            style={{
+              padding: "7px 14px",
+              borderRadius: "8px",
+              border: "1px solid #22c55e",
+              background: "#14532d",
+              color: "#fff",
+              cursor: "pointer",
+              fontWeight: 600,
+              fontSize: "0.85rem"
+            }}
           >
             {showSolvedComplaints
               ? `Hide Solved & Refunded Complaints (${solvedComplaints.length})`
@@ -468,9 +1083,17 @@ function AdminDashboard({
 
       {/* Solved & Refunded Complaints Moved Behind Button */}
       {showSolvedComplaints && (
-        <div style={{ background: "#1e293b", padding: "20px", borderRadius: "12px", border: "1px solid #334155", marginBottom: "28px" }}>
+        <div
+          style={{
+            background: "#1e293b",
+            padding: "20px",
+            borderRadius: "12px",
+            border: "1px solid #334155",
+            marginBottom: "28px"
+          }}
+        >
           <h2 style={{ marginTop: 0, fontSize: "1.2rem" }}>
-            Solved & Refunded Complaints ({solvedComplaints.length})
+            Solved &amp; Refunded Complaints ({solvedComplaints.length})
           </h2>
           {solvedComplaints.length === 0 ? (
             <p style={{ color: "#94a3b8" }}>No solved or refunded complaints yet.</p>
@@ -483,7 +1106,16 @@ function AdminDashboard({
       )}
 
       {/* Registered Users Table */}
-      <div style={{ background: "#1e293b", padding: "20px", borderRadius: "12px", border: "1px solid #334155", marginBottom: "28px", overflowX: "auto" }}>
+      <div
+        style={{
+          background: "#1e293b",
+          padding: "20px",
+          borderRadius: "12px",
+          border: "1px solid #334155",
+          marginBottom: "28px",
+          overflowX: "auto"
+        }}
+      >
         <h2 style={{ marginTop: 0, fontSize: "1.2rem" }}>
           Live Registered User Accounts ({liveUsersCount})
         </h2>
@@ -515,9 +1147,18 @@ function AdminDashboard({
 
       {/* All Bookings, Created Events & User Activities Feed */}
       <div style={{ background: "#1e293b", padding: "20px", borderRadius: "12px", border: "1px solid #334155" }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px", marginBottom: "16px" }}>
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "12px",
+            marginBottom: "16px"
+          }}
+        >
           <h2 style={{ margin: 0, fontSize: "1.2rem" }}>
-            All Bookings, Created Events & User Activities ({filteredLogs.length})
+            All Bookings, Created Events &amp; User Activities ({filteredLogs.length})
           </h2>
           <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
             <input
@@ -525,11 +1166,30 @@ function AdminDashboard({
               placeholder="Search name, ID, mobile, event..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              style={{ padding: "7px 12px", borderRadius: "8px", border: "1px solid #475569", background: "#0f172a", color: "#f8fafc" }}
+              style={{
+                padding: "7px 12px",
+                borderRadius: "8px",
+                border: "1px solid #475569",
+                background: "#0f172a",
+                color: "#f8fafc"
+              }}
             />
-            {["ALL", "EVENT_CREATED", "EVENT_CANCELLED", "EVENT_BOOKED", "CAB_BOOKED", "FOOD_ORDERED", "ISSUE_RECTIFIED", "SUPPORT_TICKET_RAISED", "USER_REGISTERED"].map((type) => (
+            {[
+              "ALL",
+              "EVENT_CREATED",
+              "EVENT_CANCELLED",
+              "EVENT_BOOKED",
+              "TICKET_CANCELLED",
+              "CREATOR_PAYOUT_TRANSFERRED",
+              "CAB_BOOKED",
+              "FOOD_ORDERED",
+              "ISSUE_RECTIFIED",
+              "SUPPORT_TICKET_RAISED",
+              "USER_REGISTERED"
+            ].map((type) => (
               <button
                 key={type}
+                type="button"
                 onClick={() => setFilterType(type)}
                 style={{
                   padding: "6px 12px",
@@ -580,9 +1240,18 @@ function AdminDashboard({
                     cursor: "pointer"
                   }}
                 >
-                  <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: "8px", marginBottom: "6px" }}>
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      flexWrap: "wrap",
+                      gap: "8px",
+                      marginBottom: "6px"
+                    }}
+                  >
                     <span style={{ fontWeight: 700, color: "#38bdf8", fontSize: "0.82rem" }}>
-                      {item.type} {item.userId ? `• @${item.userId}` : ""} • ({isExpanded ? "Tap to hide details" : "Tap to view all details"})
+                      {item.type} {item.userId ? `• @${item.userId}` : ""} • (
+                      {isExpanded ? "Tap to hide details" : "Tap to view all details"})
                     </span>
                     <span style={{ color: "#94a3b8", fontSize: "0.8rem" }}>{item.timestamp}</span>
                   </div>
@@ -603,7 +1272,14 @@ function AdminDashboard({
                         Complete Record Details ({item.type.replaceAll("_", " ")})
                       </div>
 
-                      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "8px", marginBottom: "8px" }}>
+                      <div
+                        style={{
+                          display: "grid",
+                          gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
+                          gap: "8px",
+                          marginBottom: "8px"
+                        }}
+                      >
                         <div>
                           <strong>Record ID:</strong> {item.id}
                         </div>
@@ -669,12 +1345,12 @@ function AdminDashboard({
                         )}
                         {item.venue && (
                           <div>
-                            <strong>Venue & City:</strong> {item.venue}
+                            <strong>Venue &amp; City:</strong> {item.venue}
                           </div>
                         )}
                         {item.dateTime && (
                           <div>
-                            <strong>Event Date & Time:</strong> {item.dateTime}
+                            <strong>Event Date &amp; Time:</strong> {item.dateTime}
                           </div>
                         )}
                         {item.price !== undefined && (
@@ -724,6 +1400,18 @@ function AdminDashboard({
                         )}
                       </div>
 
+                      {item.cancellationReason && (
+                        <div style={{ marginTop: "6px", color: "#fca5a5" }}>
+                          <strong>Cancellation Reason:</strong> {item.cancellationReason}
+                        </div>
+                      )}
+                      {item.type === "CREATOR_PAYOUT_TRANSFERRED" && (
+                        <div style={{ marginTop: "6px", color: "#4ade80" }}>
+                          <strong>Total Collected:</strong> ₹{Number(item.totalCollected || 0)} |{" "}
+                          <strong>Make My Event Profit (13%):</strong> ₹{Number(item.platformProfit || 0)} |{" "}
+                          <strong>Transferred to Creator Wallet (87%):</strong> ₹{Number(item.amount || 0)}
+                        </div>
+                      )}
                       {(item.subject || matchedSupport?.subject) && (
                         <div style={{ marginTop: "6px" }}>
                           <strong>Complaint Subject:</strong> {item.subject || matchedSupport?.subject}
@@ -731,12 +1419,14 @@ function AdminDashboard({
                       )}
                       {(item.complaintMessage || matchedSupport?.messages?.[0]?.text) && (
                         <div style={{ marginTop: "4px" }}>
-                          <strong>Customer Message:</strong> {item.complaintMessage || matchedSupport?.messages?.[0]?.text}
+                          <strong>Customer Message:</strong>{" "}
+                          {item.complaintMessage || matchedSupport?.messages?.[0]?.text}
                         </div>
                       )}
                       {(item.resolutionNote || matchedSupport?.resolutionNote) && (
                         <div style={{ marginTop: "4px", color: "#bbf7d0" }}>
-                          <strong>Admin Resolution:</strong> {item.resolutionNote || matchedSupport?.resolutionNote}
+                          <strong>Admin Resolution:</strong>{" "}
+                          {item.resolutionNote || matchedSupport?.resolutionNote}
                         </div>
                       )}
                       {item.type === "ISSUE_RECTIFIED" && (
@@ -746,7 +1436,16 @@ function AdminDashboard({
                       )}
 
                       {isOrderOrBooking && (
-                        <div style={{ marginTop: "10px", paddingTop: "8px", borderTop: "1px solid #334155", display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: "8px" }}>
+                        <div
+                          style={{
+                            marginTop: "10px",
+                            paddingTop: "8px",
+                            borderTop: "1px solid #334155",
+                            display: "grid",
+                            gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))",
+                            gap: "8px"
+                          }}
+                        >
                           <div>
                             <strong>Base Fare / Subtotal:</strong> ₹{breakdown.baseFare}
                           </div>
@@ -788,6 +1487,9 @@ export default function App() {
   const [customEvents, setCustomEvents] = useState(() =>
     loadStored("mme_custom_events_v1", [])
   );
+  const [payoutsByEventId, setPayoutsByEventId] = useState(() =>
+    loadStored("mme_creator_payouts_v1", {})
+  );
   const [ticketsByUser, setTicketsByUser] = useState(() =>
     loadStored("mme_tickets_v2", { demo: buildDemoSeedTickets() })
   );
@@ -827,6 +1529,10 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem("mme_custom_events_v1", JSON.stringify(customEvents));
   }, [customEvents]);
+
+  useEffect(() => {
+    localStorage.setItem("mme_creator_payouts_v1", JSON.stringify(payoutsByEventId));
+  }, [payoutsByEventId]);
 
   useEffect(() => {
     localStorage.setItem("mme_tickets_v2", JSON.stringify(ticketsByUser));
@@ -899,6 +1605,87 @@ export default function App() {
       );
     }
 
+    const { data: cloudEvents, error: eventsErr } = await supabase
+      .from("mme_custom_events")
+      .select("*")
+      .order("created_at", { ascending: false });
+
+    if (!eventsErr && cloudEvents && cloudEvents.length > 0) {
+      const mappedEvents = cloudEvents.map((row) => ({
+        id: row.id,
+        title: row.title,
+        category: row.category,
+        city: row.city,
+        venue: row.venue,
+        date: row.date,
+        time: row.time || "18:00",
+        price: Number(row.price || 0),
+        offerText: row.offer || "",
+        offer: row.offer || "",
+        image: row.image || "",
+        createdByUserId: row.created_by_user_id,
+        createdByName: row.created_by_name,
+        isAdminCreated: Boolean(row.is_admin_created),
+        cancelled: Boolean(row.cancelled),
+        status: row.cancelled ? "cancelled" : "active"
+      }));
+      setCustomEvents((prev) => {
+        const map = new Map(prev.map((ev) => [String(ev.id), ev]));
+        mappedEvents.forEach((ev) => map.set(String(ev.id), ev));
+        return Array.from(map.values());
+      });
+    }
+
+    const { data: cloudPayouts, error: payoutsErr } = await supabase
+      .from("mme_creator_payouts")
+      .select("*");
+
+    if (!payoutsErr && cloudPayouts && cloudPayouts.length > 0) {
+      const mappedPayouts = {};
+      cloudPayouts.forEach((p) => {
+        mappedPayouts[p.event_id] = {
+          eventId: p.event_id,
+          creatorUserId: p.creator_user_id,
+          creatorName: p.creator_name,
+          eventTitle: p.event_title,
+          bookingCount: Number(p.booking_count || 0),
+          totalCollected: Number(p.total_collected || 0),
+          platformProfit: Number(p.platform_profit || 0),
+          creatorPayout: Number(p.creator_payout || 0),
+          transferredAt: p.transferred_at
+        };
+      });
+      setPayoutsByEventId((prev) => ({ ...prev, ...mappedPayouts }));
+
+      setWalletsByUser((prev) => {
+        const next = { ...prev };
+        Object.values(mappedPayouts).forEach((p) => {
+          if (!p.creatorUserId || p.creatorPayout <= 0) return;
+          const existing = next[p.creatorUserId] || { balance: 0, transactions: [] };
+          const alreadyCredited = existing.transactions.some(
+            (tx) =>
+              tx.payoutEventId === p.eventId ||
+              String(tx.note || "").includes(`[${p.eventId}]`)
+          );
+          if (!alreadyCredited) {
+            const tx = {
+              id: Date.now() + Math.floor(Math.random() * 1000),
+              payoutEventId: p.eventId,
+              type: "credit",
+              amount: p.creatorPayout,
+              note: `Event Payout (87% of ₹${p.totalCollected}) — ${p.eventTitle} [${p.eventId}]`,
+              date: new Date(p.transferredAt || Date.now()).toLocaleString("en-IN")
+            };
+            next[p.creatorUserId] = {
+              balance: existing.balance + p.creatorPayout,
+              transactions: [tx, ...existing.transactions]
+            };
+          }
+        });
+        return next;
+      });
+    }
+
     const { data: cloudSupport } = await supabase
       .from("mme_support_tickets")
       .select("*")
@@ -924,7 +1711,7 @@ export default function App() {
       setTicketsByUser((prev) => {
         const next = { ...prev };
         mappedSupport.forEach((st) => {
-          if (!st.bookingRef || !next[st.userId]) return;
+          if (!st.bookingRef || !next[st.userId] || st.category === "EVENT_PAYOUT") return;
           next[st.userId] = next[st.userId].map((t) => {
             if (t.ticketNumber !== st.bookingRef) return t;
             const existing = t.complaints || [];
@@ -978,10 +1765,62 @@ export default function App() {
     }
   };
 
-  const events = [...customEvents, ...INITIAL_EVENTS];
+  const getEventCollectionStats = (ev) => {
+    const cancelledTicketNumbers = new Set(
+      (activityLog || [])
+        .filter((a) => a.type === "TICKET_CANCELLED" && a.ticketNumber)
+        .map((a) => String(a.ticketNumber))
+    );
 
-  const currentUser =
-    users.find((u) => u.userId === currentUserId) || null;
+    const localTickets = Object.values(ticketsByUser || {})
+      .flat()
+      .filter((t) => !t.cancelled && !cancelledTicketNumbers.has(String(t.ticketNumber)));
+
+    const matchedByTicketNumber = new Map();
+
+    localTickets.forEach((t) => {
+      const sameId = t.eventId !== undefined && String(t.eventId) === String(ev.id);
+      const sameTitleDate =
+        String(t.eventTitle || "").trim().toLowerCase() === String(ev.title || "").trim().toLowerCase() &&
+        String(t.date || "") === String(ev.date || "");
+      if (sameId || sameTitleDate) {
+        matchedByTicketNumber.set(
+          String(t.ticketNumber),
+          Number(t.grandTotal ?? t.total ?? 0)
+        );
+      }
+    });
+
+    (activityLog || []).forEach((a) => {
+      if (a.type !== "EVENT_BOOKED") return;
+      const tNo = String(a.ticketNumber || a.id);
+      if (cancelledTicketNumbers.has(tNo)) return;
+      const sameId = a.eventId !== undefined && String(a.eventId) === String(ev.id);
+      const sameTitleDate =
+        String(a.eventTitle || "").trim().toLowerCase() === String(ev.title || "").trim().toLowerCase() &&
+        String(a.dateTime || "").includes(String(ev.date || ""));
+      if ((sameId || sameTitleDate) && !matchedByTicketNumber.has(tNo)) {
+        matchedByTicketNumber.set(tNo, Number(a.grandTotal ?? a.amount ?? 0));
+      }
+    });
+
+    const amounts = Array.from(matchedByTicketNumber.values());
+    const bookingCount = amounts.length;
+    const totalCollected = Math.round(amounts.reduce((sum, val) => sum + val, 0));
+    const platformProfit = Math.round(totalCollected * 0.13);
+    const creatorPayout = Math.max(0, totalCollected - platformProfit);
+
+    return {
+      bookingCount,
+      totalCollected,
+      platformProfit,
+      creatorPayout
+    };
+  };
+
+  const events = [...customEvents.filter((ev) => !ev.cancelled), ...INITIAL_EVENTS];
+
+  const currentUser = users.find((u) => u.userId === currentUserId) || null;
 
   const customerUsersCount = users.filter((u) => u.userId !== "admin").length;
 
@@ -992,7 +1831,10 @@ export default function App() {
   const currentTickets = currentUser
     ? (ticketsByUser[currentUser.userId] || []).map((t) => {
         const linkedComplaints = supportTickets.filter(
-          (st) => st.userId === currentUser.userId && st.bookingRef === t.ticketNumber
+          (st) =>
+            st.userId === currentUser.userId &&
+            st.bookingRef === t.ticketNumber &&
+            st.category !== "EVENT_PAYOUT"
         );
         return {
           ...t,
@@ -1009,15 +1851,16 @@ export default function App() {
     ? cabBookingsByUser[currentUser.userId] || []
     : [];
 
-  const updateWallet = (userId, delta, note) => {
+  const updateWallet = (userId, delta, note, extraFields = {}) => {
     setWalletsByUser((prev) => {
       const existing = prev[userId] || { balance: 0, transactions: [] };
       const tx = {
-        id: Date.now(),
+        id: Date.now() + Math.floor(Math.random() * 1000),
         type: delta >= 0 ? "credit" : "debit",
         amount: Math.abs(delta),
         note,
-        date: new Date().toLocaleString("en-IN")
+        date: new Date().toLocaleString("en-IN"),
+        ...extraFields
       };
       return {
         ...prev,
@@ -1060,7 +1903,7 @@ export default function App() {
 
     setSupportTickets((prev) => [newTicket, ...prev]);
 
-    if (bookingRef) {
+    if (bookingRef && category !== "EVENT_PAYOUT") {
       setTicketsByUser((prev) => ({
         ...prev,
         [currentUser.userId]: (prev[currentUser.userId] || []).map((t) =>
@@ -1082,6 +1925,7 @@ export default function App() {
         category: newTicket.category,
         subject: newTicket.subject,
         status: newTicket.status,
+        refund_amount: 0,
         messages: newTicket.messages,
         resolution_note: ""
       });
@@ -1098,7 +1942,9 @@ export default function App() {
       fullName: currentUser.fullName,
       mobile: currentUser.mobile,
       email: currentUser.email,
-      summary: `Support complaint ${newTicket.id}${bookingRef ? ` on ticket ${bookingRef}` : ""} ("${subject.trim()}") raised by ${currentUser.fullName} (@${currentUser.userId}).`
+      summary: `Support complaint ${newTicket.id}${
+        bookingRef ? ` on ${category === "EVENT_PAYOUT" ? "event" : "ticket"} ${bookingRef}` : ""
+      } ("${subject.trim()}") raised by ${currentUser.fullName} (@${currentUser.userId}).`
     });
   };
 
@@ -1109,6 +1955,26 @@ export default function App() {
       subject,
       initialMessage: message
     });
+
+  const handleFileCreatedEventPayoutHelp = async (ev, userMessage = "") => {
+    if (!currentUser || !ev) return;
+    const alreadyFiled = supportTickets.some(
+      (st) =>
+        st.category === "EVENT_PAYOUT" && String(st.bookingRef) === String(ev.id)
+    );
+    if (alreadyFiled) return;
+
+    const msg =
+      userMessage.trim() ||
+      `Amount not received for occurred event "${ev.title}" (${ev.date}). Requesting Admin to verify bookings and transfer 87% share to Make My Event Wallet.`;
+
+    await handleCreateSupportTicket({
+      category: "EVENT_PAYOUT",
+      bookingRef: String(ev.id),
+      subject: `Payout Not Received: ${ev.title}`,
+      initialMessage: msg
+    });
+  };
 
   const handleReplySupportTicket = async (ticketId, sender, text) => {
     const target = supportTickets.find((t) => t.id === ticketId);
@@ -1137,7 +2003,7 @@ export default function App() {
       )
     );
 
-    if (target.bookingRef && target.userId) {
+    if (target.bookingRef && target.userId && target.category !== "EVENT_PAYOUT") {
       setTicketsByUser((prev) => ({
         ...prev,
         [target.userId]: (prev[target.userId] || []).map((t) =>
@@ -1177,7 +2043,9 @@ export default function App() {
 
     const refundVal = Number(compensationAmount || 0);
     const fullResolution =
-      refundVal > 0
+      target.category === "EVENT_PAYOUT" && refundVal === 0
+        ? resolutionNote
+        : refundVal > 0
         ? `${resolutionNote} (Issue resolved and refund credited with amount of ₹${refundVal})`
         : `${resolutionNote} (Issue resolved and refund credited with amount of ₹0)`;
 
@@ -1185,7 +2053,7 @@ export default function App() {
       ...(target.messages || []),
       {
         sender: "admin",
-        text: `Issue Rectified & Resolved: ${fullResolution}`,
+        text: `Solved by Admin: ${fullResolution}`,
         time: new Date().toLocaleString("en-IN")
       }
     ];
@@ -1212,7 +2080,7 @@ export default function App() {
       )
     );
 
-    if (target.bookingRef && target.userId) {
+    if (target.bookingRef && target.userId && target.category !== "EVENT_PAYOUT") {
       setTicketsByUser((prev) => ({
         ...prev,
         [target.userId]: (prev[target.userId] || []).map((t) =>
@@ -1243,6 +2111,7 @@ export default function App() {
         .from("mme_support_tickets")
         .update({
           status: "RESOLVED",
+          refund_amount: refundVal,
           resolution_note: fullResolution,
           messages: updatedMessages,
           updated_at: new Date().toISOString()
@@ -1262,7 +2131,171 @@ export default function App() {
       mobile: target.mobile,
       email: target.email,
       amount: refundVal,
-      summary: `Admin resolved complaint ${ticketId} on ticket ${target.bookingRef || "N/A"} for ${target.fullName} (@${target.userId}): ${fullResolution}`
+      summary: `Admin resolved complaint ${ticketId} on ${
+        target.category === "EVENT_PAYOUT" ? "event" : "ticket"
+      } ${target.bookingRef || "N/A"} for ${target.fullName} (@${target.userId}): ${fullResolution}`
+    });
+  };
+
+  const handleTransferCreatorPayout = async (evWithStats) => {
+    if (!evWithStats || !evWithStats.createdByUserId || payoutsByEventId[evWithStats.id]) return;
+    if (evWithStats.bookingCount <= 0 || evWithStats.creatorPayout <= 0) return;
+
+    const payoutRecord = {
+      eventId: String(evWithStats.id),
+      creatorUserId: evWithStats.createdByUserId,
+      creatorName: evWithStats.createdByName || evWithStats.createdByUserId,
+      eventTitle: evWithStats.title,
+      bookingCount: evWithStats.bookingCount,
+      totalCollected: evWithStats.totalCollected,
+      platformProfit: evWithStats.platformProfit,
+      creatorPayout: evWithStats.creatorPayout,
+      transferredAt: new Date().toISOString()
+    };
+
+    updateWallet(
+      payoutRecord.creatorUserId,
+      payoutRecord.creatorPayout,
+      `Event Payout (87% of ₹${payoutRecord.totalCollected}) — ${payoutRecord.eventTitle} [${payoutRecord.eventId}]`,
+      { payoutEventId: payoutRecord.eventId }
+    );
+
+    setPayoutsByEventId((prev) => ({
+      ...prev,
+      [payoutRecord.eventId]: payoutRecord
+    }));
+
+    const openPayoutComplaints = supportTickets.filter(
+      (st) =>
+        st.category === "EVENT_PAYOUT" &&
+        String(st.bookingRef) === String(payoutRecord.eventId) &&
+        st.status !== "RESOLVED"
+    );
+
+    if (openPayoutComplaints.length > 0) {
+      const autoNote = `Transferred ₹${payoutRecord.creatorPayout} (87% of ₹${payoutRecord.totalCollected}) to Make My Event Wallet.`;
+      setSupportTickets((prev) =>
+        prev.map((st) =>
+          st.category === "EVENT_PAYOUT" && String(st.bookingRef) === String(payoutRecord.eventId)
+            ? {
+                ...st,
+                status: "RESOLVED",
+                refundAmount: payoutRecord.creatorPayout,
+                resolutionNote: autoNote,
+                messages: [
+                  ...(st.messages || []),
+                  {
+                    sender: "admin",
+                    text: autoNote,
+                    time: new Date().toLocaleString("en-IN")
+                  }
+                ]
+              }
+            : st
+        )
+      );
+      if (supabase) {
+        for (const st of openPayoutComplaints) {
+          await supabase
+            .from("mme_support_tickets")
+            .update({
+              status: "RESOLVED",
+              refund_amount: payoutRecord.creatorPayout,
+              resolution_note: autoNote,
+              updated_at: new Date().toISOString()
+            })
+            .eq("id", st.id);
+        }
+      }
+    }
+
+    if (supabase) {
+      await supabase.from("mme_creator_payouts").upsert({
+        event_id: payoutRecord.eventId,
+        creator_user_id: payoutRecord.creatorUserId,
+        creator_name: payoutRecord.creatorName,
+        event_title: payoutRecord.eventTitle,
+        booking_count: payoutRecord.bookingCount,
+        total_collected: payoutRecord.totalCollected,
+        platform_profit: payoutRecord.platformProfit,
+        creator_payout: payoutRecord.creatorPayout,
+        transferred_at: payoutRecord.transferredAt
+      });
+    }
+
+    recordActivity({
+      type: "CREATOR_PAYOUT_TRANSFERRED",
+      eventId: payoutRecord.eventId,
+      userId: payoutRecord.creatorUserId,
+      fullName: payoutRecord.creatorName,
+      eventTitle: payoutRecord.eventTitle,
+      totalCollected: payoutRecord.totalCollected,
+      platformProfit: payoutRecord.platformProfit,
+      amount: payoutRecord.creatorPayout,
+      summary: `Admin transferred ₹${payoutRecord.creatorPayout} (87% of ₹${payoutRecord.totalCollected}) to @${payoutRecord.creatorUserId} for "${payoutRecord.eventTitle}". Make My Event profit (13%): ₹${payoutRecord.platformProfit}.`
+    });
+  };
+
+  const handleAdminCreateEvent = async (payload) => {
+    const newEvent = {
+      id: `ADM-EVT-${Date.now()}`,
+      title: payload.title.trim(),
+      category: payload.category,
+      city: payload.city.trim(),
+      venue: payload.venue.trim(),
+      date: payload.date,
+      time: payload.time || "19:00",
+      price: Number(payload.price || 0),
+      offerText: (payload.offerText || "").trim(),
+      offer: (payload.offerText || "").trim(),
+      image: payload.image || "",
+      createdByUserId: "admin",
+      createdByName: "System Administrator",
+      createdByMobile: ADMIN_USER.mobile,
+      createdByEmail: ADMIN_USER.email,
+      isAdminCreated: true,
+      cancelled: false,
+      createdAt: new Date().toLocaleString("en-IN")
+    };
+
+    setCustomEvents((prev) => [newEvent, ...prev]);
+
+    if (supabase) {
+      await supabase.from("mme_custom_events").upsert({
+        id: newEvent.id,
+        title: newEvent.title,
+        category: newEvent.category,
+        city: newEvent.city,
+        venue: newEvent.venue,
+        date: newEvent.date,
+        time: newEvent.time,
+        price: newEvent.price,
+        offer: newEvent.offerText,
+        image: newEvent.image,
+        created_by_user_id: "admin",
+        created_by_name: "System Administrator",
+        is_admin_created: true,
+        cancelled: false
+      });
+    }
+
+    recordActivity({
+      type: "EVENT_CREATED",
+      eventId: newEvent.id,
+      userId: "admin",
+      fullName: "System Administrator",
+      mobile: ADMIN_USER.mobile,
+      email: ADMIN_USER.email,
+      eventTitle: newEvent.title,
+      category: newEvent.category,
+      city: newEvent.city,
+      venue: `${newEvent.venue}, ${newEvent.city}`,
+      date: newEvent.date,
+      time: newEvent.time,
+      dateTime: `${newEvent.date} at ${newEvent.time}`,
+      price: newEvent.price,
+      offerText: newEvent.offerText,
+      summary: `Admin uploaded new event "${newEvent.title}" (${newEvent.category}) at ${newEvent.venue}, ${newEvent.city} on ${newEvent.date} at ${newEvent.time} for ₹${newEvent.price}.`
     });
   };
 
@@ -1383,6 +2416,7 @@ export default function App() {
       .join(", ");
     recordActivity({
       type: "EVENT_BOOKED",
+      eventId: ticket.eventId,
       userId: currentUser.userId,
       fullName: currentUser.fullName,
       mobile: currentUser.mobile,
@@ -1405,7 +2439,12 @@ export default function App() {
     });
   };
 
-  const handleCancelTicket = (ticketNumber, refundPercent, refundAmount) => {
+  const handleCancelTicket = (
+    ticketNumber,
+    refundPercent,
+    refundAmount,
+    cancellationReason = ""
+  ) => {
     if (!currentUser) return;
     const targetTicket = (ticketsByUser[currentUser.userId] || []).find(
       (t) => t.ticketNumber === ticketNumber
@@ -1421,14 +2460,24 @@ export default function App() {
       return;
     }
 
+    const finalReason =
+      String(cancellationReason || "").trim() || "Cancelled by user";
+
     setTicketsByUser((prev) => ({
       ...prev,
       [currentUser.userId]: (prev[currentUser.userId] || []).map((t) =>
         t.ticketNumber === ticketNumber
-          ? { ...t, cancelled: true, refundPercent, refundAmount }
+          ? {
+              ...t,
+              cancelled: true,
+              refundPercent,
+              refundAmount,
+              cancellationReason: finalReason
+            }
           : t
       )
     }));
+
     if (refundAmount > 0) {
       updateWallet(
         currentUser.userId,
@@ -1436,6 +2485,20 @@ export default function App() {
         `Cancellation Refund (${refundPercent}%) — ${ticketNumber}`
       );
     }
+
+    recordActivity({
+      type: "TICKET_CANCELLED",
+      eventId: targetTicket.eventId,
+      ticketNumber,
+      userId: currentUser.userId,
+      fullName: currentUser.fullName,
+      mobile: currentUser.mobile,
+      email: currentUser.email,
+      eventTitle: targetTicket.eventTitle,
+      amount: refundAmount,
+      cancellationReason: finalReason,
+      summary: `Ticket ${ticketNumber} for "${targetTicket.eventTitle}" cancelled by ${currentUser.fullName} (@${currentUser.userId}). Reason: ${finalReason}. Refund: ₹${refundAmount} (${refundPercent}%).`
+    });
   };
 
   const handleBookCab = (tripRecord, paidViaWallet) => {
@@ -1546,7 +2609,7 @@ export default function App() {
     });
   };
 
-  const handleCreateEvent = (event) => {
+  const handleCreateEvent = async (event) => {
     const creator = currentUser || {
       userId: "guest",
       fullName: "Guest User",
@@ -1555,14 +2618,36 @@ export default function App() {
     };
     const enrichedEvent = {
       ...event,
+      id: String(event.id || `EVT-${Date.now()}`),
       createdByUserId: creator.userId,
       createdByName: creator.fullName,
       createdByMobile: creator.mobile,
       createdByEmail: creator.email,
+      isAdminCreated: false,
+      cancelled: false,
       createdAt: new Date().toLocaleString("en-IN")
     };
 
     setCustomEvents((prev) => [enrichedEvent, ...prev]);
+
+    if (supabase) {
+      await supabase.from("mme_custom_events").upsert({
+        id: enrichedEvent.id,
+        title: enrichedEvent.title,
+        category: enrichedEvent.category,
+        city: enrichedEvent.city,
+        venue: enrichedEvent.venue,
+        date: enrichedEvent.date,
+        time: enrichedEvent.time || "18:00",
+        price: Number(enrichedEvent.price || 0),
+        offer: enrichedEvent.offerText || enrichedEvent.offer || "",
+        image: enrichedEvent.image || "",
+        created_by_user_id: creator.userId,
+        created_by_name: creator.fullName,
+        is_admin_created: false,
+        cancelled: false
+      });
+    }
 
     recordActivity({
       type: "EVENT_CREATED",
@@ -1584,7 +2669,7 @@ export default function App() {
     });
   };
 
-  const handleCancelCreatedEvent = (eventId) => {
+  const handleCancelCreatedEvent = async (eventId) => {
     const target = customEvents.find((ev) => String(ev.id) === String(eventId));
     if (!target || target.cancelled) return;
 
@@ -1595,6 +2680,13 @@ export default function App() {
           : ev
       )
     );
+
+    if (supabase) {
+      await supabase
+        .from("mme_custom_events")
+        .update({ cancelled: true })
+        .eq("id", String(eventId));
+    }
 
     recordActivity({
       type: "EVENT_CANCELLED",
@@ -1664,8 +2756,13 @@ export default function App() {
     return (
       <AdminDashboard
         users={users}
+        customEvents={customEvents}
         activityLog={activityLog}
         supportTickets={supportTickets}
+        payoutsByEventId={payoutsByEventId}
+        getEventCollectionStats={getEventCollectionStats}
+        onAdminCreateEvent={handleAdminCreateEvent}
+        onTransferCreatorPayout={handleTransferCreatorPayout}
         onReplySupportTicket={handleReplySupportTicket}
         onRectifySupportTicket={handleRectifySupportTicket}
         onRefresh={fetchCloudData}
@@ -1679,6 +2776,7 @@ export default function App() {
       <Dashboard
         currentUser={currentUser}
         events={events}
+        customEvents={customEvents}
         tickets={currentTickets}
         foodOrders={currentFoodOrders}
         cabBookings={currentCabBookings}
@@ -1687,8 +2785,10 @@ export default function App() {
         totalUsersCount={customerUsersCount}
         activityLog={activityLog}
         supportTickets={supportTickets}
+        payoutsByEventId={payoutsByEventId}
         onCreateSupportTicket={handleCreateSupportTicket}
         onFileTicketComplaint={handleFileTicketComplaint}
+        onFileCreatedEventPayoutHelp={handleFileCreatedEventPayoutHelp}
         onReplySupportTicket={handleReplySupportTicket}
         onOpenSupportModal={() => {
           fetchCloudData();
