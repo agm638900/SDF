@@ -16,6 +16,8 @@ const ADMIN_USER = {
   isAdmin: true
 };
 
+const SESSION_STORAGE_KEY = "mme_session_user_id_v1";
+
 const formatDateInput = (d) => {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, "0");
@@ -403,7 +405,7 @@ function AdminDashboard({
         >
           Rectified: {st.resolutionNote}
           {Number(st.refundAmount || 0) > 0
-            ? ` (Refund: ₹${Number(st.refundAmount)})`
+            ? ` (Credited to Wallet: ₹${Number(st.refundAmount)})`
             : ""}
         </div>
       )}
@@ -910,7 +912,6 @@ function AdminDashboard({
           Event Creator Payouts (87% to Event Creator Wallet • 13% Make My Event Profit)
         </h2>
 
-        {/* Division 1: Not Yet Transferred */}
         <div style={{ marginBottom: "18px" }}>
           <h3 style={{ margin: "0 0 10px", fontSize: "1rem", color: "#f59e0b" }}>
             Not Yet Transferred ({notTransferredEvents.length})
@@ -971,7 +972,6 @@ function AdminDashboard({
           )}
         </div>
 
-        {/* Division 2: Transferred */}
         <div style={{ borderTop: "1px solid #334155", paddingTop: "16px" }}>
           <h3 style={{ margin: "0 0 10px", fontSize: "1rem", color: "#4ade80" }}>
             Transferred ({transferredEvents.length})
@@ -1481,7 +1481,13 @@ export default function App() {
     const hasAdmin = stored.some((u) => u.userId === "admin");
     return hasAdmin ? stored : [ADMIN_USER, ...stored];
   });
-  const [currentUserId, setCurrentUserId] = useState(null);
+  const [currentUserId, setCurrentUserId] = useState(() => {
+    try {
+      return localStorage.getItem(SESSION_STORAGE_KEY) || null;
+    } catch {
+      return null;
+    }
+  });
   const [isGuest, setIsGuest] = useState(false);
   const [isSupportOpen, setIsSupportOpen] = useState(false);
   const [customEvents, setCustomEvents] = useState(() =>
@@ -1523,6 +1529,18 @@ export default function App() {
   );
 
   useEffect(() => {
+    try {
+      if (currentUserId) {
+        localStorage.setItem(SESSION_STORAGE_KEY, currentUserId);
+      } else {
+        localStorage.removeItem(SESSION_STORAGE_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [currentUserId]);
+
+  useEffect(() => {
     localStorage.setItem("mme_users_v2", JSON.stringify(users));
   }, [users]);
 
@@ -1558,6 +1576,86 @@ export default function App() {
     localStorage.setItem("mme_support_tickets_v1", JSON.stringify(supportTickets));
   }, [supportTickets]);
 
+  const applyCloudCreditsToWallets = (logsList, supportList, payoutsMap) => {
+    setWalletsByUser((prev) => {
+      const next = { ...prev };
+
+      const creditIfMissing = (userId, amount, creditKey, note, dateLabel) => {
+        const val = Number(amount || 0);
+        if (!userId || val <= 0 || !creditKey) return;
+        const existing = next[userId] || { balance: 0, transactions: [] };
+        const alreadyCredited = existing.transactions.some(
+          (tx) =>
+            tx.creditKey === creditKey ||
+            String(tx.note || "").includes(`[${creditKey}]`)
+        );
+        if (!alreadyCredited) {
+          const tx = {
+            id: Date.now() + Math.floor(Math.random() * 10000),
+            creditKey,
+            type: "credit",
+            amount: val,
+            note: `${note} [${creditKey}]`,
+            date: dateLabel || new Date().toLocaleString("en-IN")
+          };
+          next[userId] = {
+            balance: Number(existing.balance || 0) + val,
+            transactions: [tx, ...existing.transactions]
+          };
+        }
+      };
+
+      Object.values(payoutsMap || {}).forEach((p) => {
+        creditIfMissing(
+          p.creatorUserId,
+          p.creatorPayout,
+          `PAYOUT:${p.eventId}`,
+          `Event Payout (87% of ₹${p.totalCollected}) — ${p.eventTitle}`,
+          p.transferredAt ? new Date(p.transferredAt).toLocaleString("en-IN") : undefined
+        );
+      });
+
+      (supportList || []).forEach((st) => {
+        const amt = Number(st.refundAmount ?? st.refund_amount ?? 0);
+        if (st.status === "RESOLVED" && amt > 0 && st.userId) {
+          creditIfMissing(
+            st.userId,
+            amt,
+            `SUPPORT_REFUND:${st.id}`,
+            `Admin Complaint Refund (${st.id}${st.bookingRef ? ` • ${st.bookingRef}` : ""})`
+          );
+        }
+      });
+
+      (logsList || []).forEach((log) => {
+        const amt = Number(log.amount || 0);
+        if (log.type === "ISSUE_RECTIFIED" && amt > 0 && log.userId) {
+          const refKey = log.supportId
+            ? `SUPPORT_REFUND:${log.supportId}`
+            : `LOG_REFUND:${log.id}`;
+          creditIfMissing(
+            log.userId,
+            amt,
+            refKey,
+            `Admin Complaint Refund (${log.supportId || log.id})`,
+            log.timestamp
+          );
+        }
+        if (log.type === "TICKET_CANCELLED" && amt > 0 && log.userId && log.ticketNumber) {
+          creditIfMissing(
+            log.userId,
+            amt,
+            `CANCEL_REFUND:${log.ticketNumber}`,
+            `Cancellation Refund — ${log.ticketNumber}`,
+            log.timestamp
+          );
+        }
+      });
+
+      return next;
+    });
+  };
+
   const fetchCloudData = async () => {
     if (!supabase) return;
 
@@ -1566,7 +1664,9 @@ export default function App() {
       .select("*")
       .order("created_at", { ascending: true });
 
-    if (cloudUsers && cloudUsers.length > 0) {
+    let activeUserIds = null;
+    if (cloudUsers) {
+      activeUserIds = new Set(cloudUsers.map((u) => u.user_id));
       const mapped = cloudUsers.map((u) => ({
         fullName: u.full_name,
         mobile: u.mobile,
@@ -1576,8 +1676,13 @@ export default function App() {
         password: u.password
       }));
       setUsers((prev) => {
-        const map = new Map(prev.map((u) => [u.userId, u]));
+        const map = new Map();
         map.set("admin", ADMIN_USER);
+        prev.forEach((u) => {
+          if (u.userId === "demo" && (!activeUserIds || activeUserIds.size === 0)) {
+            map.set(u.userId, u);
+          }
+        });
         mapped.forEach((u) => map.set(u.userId, u));
         return Array.from(map.values());
       });
@@ -1588,21 +1693,24 @@ export default function App() {
       .select("*")
       .order("created_at", { ascending: false });
 
-    if (cloudLogs && cloudLogs.length > 0) {
-      setActivityLog(
-        cloudLogs.map((row) => ({
-          id: row.id,
-          type: row.type,
-          userId: row.user_id,
-          fullName: row.full_name,
-          mobile: row.mobile,
-          email: row.email,
-          summary: row.summary,
-          amount: Number(row.amount || 0),
-          timestamp: row.timestamp,
-          ...(row.details || {})
-        }))
-      );
+    const mappedLogs =
+      cloudLogs && cloudLogs.length > 0
+        ? cloudLogs.map((row) => ({
+            id: row.id,
+            type: row.type,
+            userId: row.user_id,
+            fullName: row.full_name,
+            mobile: row.mobile,
+            email: row.email,
+            summary: row.summary,
+            amount: Number(row.amount || 0),
+            timestamp: row.timestamp,
+            ...(row.details || {})
+          }))
+        : [];
+
+    if (mappedLogs.length > 0) {
+      setActivityLog(mappedLogs);
     }
 
     const { data: cloudEvents, error: eventsErr } = await supabase
@@ -1636,12 +1744,12 @@ export default function App() {
       });
     }
 
+    let mappedPayouts = {};
     const { data: cloudPayouts, error: payoutsErr } = await supabase
       .from("mme_creator_payouts")
       .select("*");
 
     if (!payoutsErr && cloudPayouts && cloudPayouts.length > 0) {
-      const mappedPayouts = {};
       cloudPayouts.forEach((p) => {
         mappedPayouts[p.event_id] = {
           eventId: p.event_id,
@@ -1656,34 +1764,6 @@ export default function App() {
         };
       });
       setPayoutsByEventId((prev) => ({ ...prev, ...mappedPayouts }));
-
-      setWalletsByUser((prev) => {
-        const next = { ...prev };
-        Object.values(mappedPayouts).forEach((p) => {
-          if (!p.creatorUserId || p.creatorPayout <= 0) return;
-          const existing = next[p.creatorUserId] || { balance: 0, transactions: [] };
-          const alreadyCredited = existing.transactions.some(
-            (tx) =>
-              tx.payoutEventId === p.eventId ||
-              String(tx.note || "").includes(`[${p.eventId}]`)
-          );
-          if (!alreadyCredited) {
-            const tx = {
-              id: Date.now() + Math.floor(Math.random() * 1000),
-              payoutEventId: p.eventId,
-              type: "credit",
-              amount: p.creatorPayout,
-              note: `Event Payout (87% of ₹${p.totalCollected}) — ${p.eventTitle} [${p.eventId}]`,
-              date: new Date(p.transferredAt || Date.now()).toLocaleString("en-IN")
-            };
-            next[p.creatorUserId] = {
-              balance: existing.balance + p.creatorPayout,
-              transactions: [tx, ...existing.transactions]
-            };
-          }
-        });
-        return next;
-      });
     }
 
     const { data: cloudSupport } = await supabase
@@ -1691,21 +1771,22 @@ export default function App() {
       .select("*")
       .order("created_at", { ascending: false });
 
+    const mappedSupport = (cloudSupport || []).map((row) => ({
+      id: row.id,
+      userId: row.user_id,
+      fullName: row.full_name,
+      mobile: row.mobile,
+      email: row.email,
+      bookingRef: row.booking_ref || "",
+      category: row.category,
+      subject: row.subject,
+      status: row.status,
+      refundAmount: Number(row.refund_amount || 0),
+      messages: row.messages || [],
+      resolutionNote: row.resolution_note || ""
+    }));
+
     if (cloudSupport) {
-      const mappedSupport = cloudSupport.map((row) => ({
-        id: row.id,
-        userId: row.user_id,
-        fullName: row.full_name,
-        mobile: row.mobile,
-        email: row.email,
-        bookingRef: row.booking_ref || "",
-        category: row.category,
-        subject: row.subject,
-        status: row.status,
-        refundAmount: Number(row.refund_amount || 0),
-        messages: row.messages || [],
-        resolutionNote: row.resolution_note || ""
-      }));
       setSupportTickets(mappedSupport);
 
       setTicketsByUser((prev) => {
@@ -1729,12 +1810,20 @@ export default function App() {
               idx >= 0
                 ? existing.map((c, i) => (i === idx ? mergedItem : c))
                 : [mergedItem, ...existing];
-            return { ...t, complaints: updatedComplaints };
+            return {
+              ...t,
+              adminResolved: st.status === "RESOLVED" ? true : t.adminResolved,
+              adminRefundAmount:
+                st.status === "RESOLVED" ? st.refundAmount : t.adminRefundAmount,
+              complaints: updatedComplaints
+            };
           });
         });
         return next;
       });
     }
+
+    applyCloudCreditsToWallets(mappedLogs, mappedSupport, mappedPayouts);
   };
 
   useEffect(() => {
@@ -1854,18 +1943,22 @@ export default function App() {
   const updateWallet = (userId, delta, note, extraFields = {}) => {
     setWalletsByUser((prev) => {
       const existing = prev[userId] || { balance: 0, transactions: [] };
+      const key = extraFields.creditKey;
+      if (key && existing.transactions.some((tx) => tx.creditKey === key)) {
+        return prev;
+      }
       const tx = {
-        id: Date.now() + Math.floor(Math.random() * 1000),
+        id: Date.now() + Math.floor(Math.random() * 10000),
         type: delta >= 0 ? "credit" : "debit",
         amount: Math.abs(delta),
-        note,
+        note: key ? `${note} [${key}]` : note,
         date: new Date().toLocaleString("en-IN"),
         ...extraFields
       };
       return {
         ...prev,
         [userId]: {
-          balance: existing.balance + delta,
+          balance: Number(existing.balance || 0) + delta,
           transactions: [tx, ...existing.transactions]
         }
       };
@@ -2041,13 +2134,13 @@ export default function App() {
     const target = supportTickets.find((t) => t.id === ticketId);
     if (!target) return;
 
-    const refundVal = Number(compensationAmount || 0);
+    const refundVal = Math.max(0, Number(compensationAmount || 0));
     const fullResolution =
       target.category === "EVENT_PAYOUT" && refundVal === 0
         ? resolutionNote
         : refundVal > 0
-        ? `${resolutionNote} (Issue resolved and refund credited with amount of ₹${refundVal})`
-        : `${resolutionNote} (Issue resolved and refund credited with amount of ₹0)`;
+        ? `${resolutionNote} (Issue resolved and refund credited to Make My Event Wallet: ₹${refundVal})`
+        : `${resolutionNote} (Issue resolved; wallet refund: ₹0)`;
 
     const updatedMessages = [
       ...(target.messages || []),
@@ -2058,11 +2151,12 @@ export default function App() {
       }
     ];
 
-    if (refundVal > 0) {
+    if (refundVal > 0 && target.userId) {
       updateWallet(
         target.userId,
         refundVal,
-        `Admin Refund / Compensation (${ticketId} • ${target.bookingRef || "Ticket"})`
+        `Admin Complaint Refund (${ticketId}${target.bookingRef ? ` • ${target.bookingRef}` : ""})`,
+        { creditKey: `SUPPORT_REFUND:${ticketId}` }
       );
     }
 
@@ -2156,8 +2250,8 @@ export default function App() {
     updateWallet(
       payoutRecord.creatorUserId,
       payoutRecord.creatorPayout,
-      `Event Payout (87% of ₹${payoutRecord.totalCollected}) — ${payoutRecord.eventTitle} [${payoutRecord.eventId}]`,
-      { payoutEventId: payoutRecord.eventId }
+      `Event Payout (87% of ₹${payoutRecord.totalCollected}) — ${payoutRecord.eventTitle}`,
+      { creditKey: `PAYOUT:${payoutRecord.eventId}` }
     );
 
     setPayoutsByEventId((prev) => ({
@@ -2302,6 +2396,10 @@ export default function App() {
   const handleRegisterUser = async (newUser) => {
     const nextCount = customerUsersCount + 1;
     setUsers((prev) => [...prev, newUser]);
+    setWalletsByUser((prev) => ({
+      ...prev,
+      [newUser.userId]: prev[newUser.userId] || { balance: 0, transactions: [] }
+    }));
 
     if (supabase) {
       await supabase.from("mme_users").upsert({
@@ -2462,6 +2560,7 @@ export default function App() {
 
     const finalReason =
       String(cancellationReason || "").trim() || "Cancelled by user";
+    const refundVal = Math.max(0, Number(refundAmount || 0));
 
     setTicketsByUser((prev) => ({
       ...prev,
@@ -2471,18 +2570,19 @@ export default function App() {
               ...t,
               cancelled: true,
               refundPercent,
-              refundAmount,
+              refundAmount: refundVal,
               cancellationReason: finalReason
             }
           : t
       )
     }));
 
-    if (refundAmount > 0) {
+    if (refundVal > 0) {
       updateWallet(
         currentUser.userId,
-        refundAmount,
-        `Cancellation Refund (${refundPercent}%) — ${ticketNumber}`
+        refundVal,
+        `Cancellation Refund (${refundPercent}%) — ${ticketNumber}`,
+        { creditKey: `CANCEL_REFUND:${ticketNumber}` }
       );
     }
 
@@ -2495,9 +2595,9 @@ export default function App() {
       mobile: currentUser.mobile,
       email: currentUser.email,
       eventTitle: targetTicket.eventTitle,
-      amount: refundAmount,
+      amount: refundVal,
       cancellationReason: finalReason,
-      summary: `Ticket ${ticketNumber} for "${targetTicket.eventTitle}" cancelled by ${currentUser.fullName} (@${currentUser.userId}). Reason: ${finalReason}. Refund: ₹${refundAmount} (${refundPercent}%).`
+      summary: `Ticket ${ticketNumber} for "${targetTicket.eventTitle}" cancelled by ${currentUser.fullName} (@${currentUser.userId}). Reason: ${finalReason}. Refund to Wallet: ₹${refundVal} (${refundPercent}%).`
     });
   };
 
@@ -2710,6 +2810,8 @@ export default function App() {
     const targetId = currentUser.userId;
 
     if (supabase) {
+      await supabase.from("mme_support_tickets").delete().eq("user_id", targetId);
+      await supabase.from("mme_custom_events").delete().eq("created_by_user_id", targetId);
       await supabase.from("mme_users").delete().eq("user_id", targetId);
     }
 
@@ -2734,8 +2836,14 @@ export default function App() {
       delete next[targetId];
       return next;
     });
+    setSupportTickets((prev) => prev.filter((st) => st.userId !== targetId));
     setCurrentUserId(null);
     setIsGuest(false);
+    try {
+      localStorage.removeItem(SESSION_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
   };
 
   if (!currentUser && !isGuest) {

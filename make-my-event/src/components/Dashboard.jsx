@@ -990,30 +990,29 @@ export default function Dashboard({
     );
   };
 
-  const handleConfirmAccountDeletion = (e) => {
-    e.preventDefault();
-    if (!deleteOtpSent) {
-      setDeleteError(
-        "OTP verification is mandatory. Click Send Deletion OTP first."
-      );
-      return;
+  const handleConfirmAccountDeletion = async (e) => {
+   e.preventDefault();
+   if (!deleteOtpSent) {
+     setDeleteError(
+      "OTP verification is mandatory. Click Send Deletion OTP first."
+     );
+     return;
     }
     if (deleteOtpInput.trim() !== deleteOtpSent) {
       setDeleteError(
-        "Invalid OTP. Account deletion cannot proceed without valid OTP verification."
+      "Invalid OTP. Account deletion cannot proceed without valid OTP verification."
       );
       return;
     }
     if (walletBalance > 0 && !walletRefundInitiated) {
       setDeleteError(
-        "Please initiate wallet refund before final account deletion."
-      );
-      return;
+      "Please initiate wallet refund before final account deletion."
+       );
+       return;
     }
     setActiveModal(null);
-    onDeleteAccount();
+    await onDeleteAccount?.();
   };
-
   const activeEvents = events.filter((ev) => !isCreatedEventCancelled(ev));
 
   const cityEvents = activeEvents.filter(
